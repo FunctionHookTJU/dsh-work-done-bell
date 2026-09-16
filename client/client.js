@@ -150,20 +150,30 @@ window.__ModuleLoader__.load({
 
 		/** @param {import('@deepseek-ai/cordis').Context} ctx - the plugin's own context. */
 		function apply(ctx) {
-			ctx.effect(() => {
-				const tag = document.createElement('style');
-				tag.setAttribute('data-dsh-work-done-bell', '');
-				tag.textContent = CSS;
-				document.head.appendChild(tag);
-				return () => tag.remove();
-			});
+			// A failure in this half must cost a toast, never the page: a client
+			// module that throws while applying takes the boot graph down with it.
+			try {
+				ctx.effect(() => {
+					const tag = document.createElement('style');
+					tag.setAttribute('data-dsh-work-done-bell', '');
+					tag.textContent = CSS;
+					document.head.appendChild(tag);
+					return () => tag.remove();
+				});
+			} catch (error) {
+				console.error('[work-done-bell] stylesheet insertion failed', error);
+			}
 
-			ctx.slots.inject('shell.overlay', () =>
-				ctx.slots.register(
-					{ name: 'shell.overlay', id: 'work-done-bell', label: () => 'work-done-bell' },
-					WorkDoneBell,
-				),
-			);
+			try {
+				ctx.slots.inject('shell.overlay', () =>
+					ctx.slots.register(
+						{ name: 'shell.overlay', id: 'work-done-bell', label: () => 'work-done-bell' },
+						WorkDoneBell,
+					),
+				);
+			} catch (error) {
+				console.error('[work-done-bell] shell.overlay registration failed', error);
+			}
 		}
 
 		exports.apply = apply;

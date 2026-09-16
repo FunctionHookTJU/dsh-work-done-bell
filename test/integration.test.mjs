@@ -1,0 +1,223 @@
+/**
+ * Integration test: load the host half into a REAL cordis application.
+ *
+ * The state-machine suite drives the plugin through a fake context, which
+ * proves the decisions but proves nothing about cordis itself. This file
+ * covers what the fake cannot: that `apply` runs at all, that `ctx.inject`
+ * really fires when a service appears, that `ctx.get` resolves, that the timer
+ * mixin is live, and that both HTTP routes get registered.
+ *
+ * That distinction matters here: the previous version of this plugin captured
+ * `ctx.get('webServer')` once at apply time, registered nothing, and looked
+ * perfectly healthy to unit tests while doing nothing in production.
+ *
+ *   node test/integration.test.mjs
+ */
+
+import assert from 'node:assert/strict'
+import { Context } from '@deepseek-ai/cordis'
+import TimerService from '@deepseek-ai/cordis-plugin-timer'
+import * as bell from '../lib/index.js'
+
+const SESSION = 'session-real-1111-2222-3333-444444444444'
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+let passed = 0
+const check = async (label, fn) => {
+  await fn()
+  passed += 1
+  console.log('  ok  ' + label)
+}
+
+/** Build a booted cordis app whose services are stubs we can inspect. */
+async function boot() {
+  const routes = new Map()
+  const sounds = []
+  const settingsUpdates = []
+  const childOwners = new Map()
+  let settingsValue = { enabled: true }
+
+  const world = {
+    routes,
+    sounds,
+    settingsUpdates,
+    agents: [],
+    roots: [],
+    jobs: new Map(),
+    get settingsValue() {
+      return settingsValue
+    },
+  }
+
+  const settingsScope = {
+    get: () => ({ ...settingsValue }),
+    watch: () => () => {},
+    update: async (patch) => {
+      settingsUpdates.push(patch)
+      settingsValue = { ...settingsValue, ...patch }
+    },
+  }
+
+  const app = new Context()
+  app.plugin(TimerService)
+  app.provide('agents', {
+    list: () => world.agents,
+    roots: () => world.roots,
+    isOwnedBy: (id, owner) => childOwners.get(id) === owner.id,
+  })
+  app.provide('jobs', {
+    list: (agent) => world.jobs.get(agent.id) ?? [],
+    onJobsChanged: (fn) => {
+      world.jobsChanged = fn
+      return () => {
+        world.jobsChanged = null
+      }
+    },
+  })
+  app.provide('shell', {
+    resolve: (request) => ({ command: request.command }),
+    run: (spec) => {
+      sounds.push(spec.command)
+      return Promise.resolve({ exitCode: 0, stdout: { text: '' }, stderr: { text: '' } })
+    },
+  })
+  app.provide('webServer', {
+    register: (route) => {
+      routes.set(route.path, route.handler)
+      return () => routes.delete(route.path)
+    },
+  })
+  app.provide('settings', { register: () => settingsScope })
+
+  await app.plugin({ name: bell.name, inject: bell.inject, apply: bell.apply })
+  return { app, world, childOwners }
+}
+
+const soundName = (command) => {
+  const match = /SystemSounds\]::(\w+)\.Play/.exec(command)
+  return match === null ? command : match[1]
+}
+
+/** Minimal IncomingMessage/ServerResponse pair for a registered web route. */
+function callRoute(handler, { method = 'GET', url, body }) {
+  const res = { status: 0, body: '' }
+  res.writeHead = (status) => {
+    res.status = status
+  }
+  res.end = (payload) => {
+    res.body = payload
+  }
+  const req = {
+    method,
+    url,
+    on(name, fn) {
+      if (name === 'data' && body !== undefined) fn(Buffer.from(body))
+      if (name === 'end') fn()
+      return req
+    },
+    destroy() {},
+  }
+  return Promise.resolve(handler(req, res)).then(() => ({ status: res.status, json: JSON.parse(res.body) }))
+}
+
+console.log('dsh-work-done-bell integration (real cordis)')
+
+await check('the plugin activates and both HTTP routes register', async () => {
+  const { world } = await boot()
+  assert.equal(world.routes.size, 2, 'expected the state route and the enabled route')
+  assert.ok(world.routes.has('/dsh-work-done-bell/state'))
+  assert.ok(world.routes.has('/dsh-work-done-bell/enabled'))
+})
+
+await check('a completed turn rings through the real timer mixin', async () => {
+  const { app, world } = await boot()
+  const agent = { id: SESSION }
+  world.agents = [agent]
+  world.roots = [agent]
+
+  app.emit('session/event', { id: SESSION }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  app.emit('agent/status', { agent, status: 'idle' })
+
+  assert.equal(world.sounds.length, 0, 'must not ring before the settle delay elapses')
+  await sleep(400)
+  assert.equal(world.sounds.length, 1)
+  assert.equal(soundName(world.sounds[0]), 'Asterisk')
+})
+
+await check('an error turn rings Hand, a user stop stays silent', async () => {
+  const errorRun = await boot()
+  const errorAgent = { id: SESSION }
+  errorRun.world.agents = [errorAgent]
+  errorRun.world.roots = [errorAgent]
+  errorRun.app.emit('session/event', { id: SESSION }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error' } } })
+  errorRun.app.emit('agent/status', { agent: errorAgent, status: 'idle' })
+  await sleep(400)
+  assert.equal(errorRun.world.sounds.length, 1)
+  assert.equal(soundName(errorRun.world.sounds[0]), 'Hand')
+
+  const stopRun = await boot()
+  const stopAgent = { id: SESSION }
+  stopRun.world.agents = [stopAgent]
+  stopRun.world.roots = [stopAgent]
+  stopRun.app.emit('session/event', { id: SESSION }, {
+    type: 'turn/end',
+    data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } },
+  })
+  stopRun.app.emit('agent/status', { agent: stopAgent, status: 'idle' })
+  await sleep(400)
+  assert.equal(stopRun.world.sounds.length, 0, 'your own stop must be silent')
+})
+
+await check('the state route reports the completion, and the switch persists', async () => {
+  const { app, world } = await boot()
+  const agent = { id: SESSION }
+  world.agents = [agent]
+  world.roots = [agent]
+
+  app.emit('session/event', { id: SESSION }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  app.emit('agent/status', { agent, status: 'idle' })
+  await sleep(400)
+
+  const stateHandler = world.routes.get('/dsh-work-done-bell/state')
+  const reading = await callRoute(stateHandler, { method: 'GET', url: '/dsh-work-done-bell/state?since=0&verbose=1' })
+  assert.equal(reading.status, 200)
+  assert.equal(reading.json.rev, 1)
+  assert.equal(reading.json.events.length, 1)
+  assert.equal(reading.json.events[0].sessionId, SESSION)
+  assert.equal(reading.json.diagnostics.services.shell, 'present')
+  assert.equal(reading.json.diagnostics.services.settings, 'present')
+  assert.deepEqual(reading.json.diagnostics.rootSessions, [SESSION])
+  assert.equal(reading.json.diagnostics.lastError, '')
+
+  const enabledHandler = world.routes.get('/dsh-work-done-bell/enabled')
+  const writing = await callRoute(enabledHandler, {
+    method: 'POST',
+    url: '/dsh-work-done-bell/enabled',
+    body: JSON.stringify({ on: false }),
+  })
+  assert.equal(writing.json.enabled, false)
+  assert.deepEqual(world.settingsUpdates, [{ enabled: false }], 'the switch must persist through settings')
+  assert.equal(world.settingsValue.enabled, false)
+})
+
+await check('a session with a live background job is deferred, then rings on settlement', async () => {
+  const { app, world } = await boot()
+  const agent = { id: SESSION }
+  world.agents = [agent]
+  world.roots = [agent]
+  world.jobs.set(SESSION, [{ id: 'bash-1', status: 'running' }])
+
+  app.emit('session/event', { id: SESSION }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  app.emit('agent/status', { agent, status: 'idle' })
+  await sleep(400)
+  assert.equal(world.sounds.length, 0, 'a live job must hold the bell back')
+
+  assert.equal(typeof world.jobsChanged, 'function', 'the plugin must subscribe to job changes')
+  world.jobs.set(SESSION, [{ id: 'bash-1', status: 'completed' }])
+  world.jobsChanged(agent)
+  await sleep(100)
+  assert.equal(world.sounds.length, 1, 'the bell rings once the job has settled')
+  assert.equal(soundName(world.sounds[0]), 'Asterisk')
+})
+
+console.log('\n' + passed + ' checks passed')

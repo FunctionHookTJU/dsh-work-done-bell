@@ -112,12 +112,50 @@ browser half needs.
   direction of package communication is browser -> host.
 - Toasts label the session by a short id, not its title.
 
+## Development
+
+Three suites, all runnable with no harness running:
+
+```sh
+npm test                           # all three
+node test/state-machine.test.mjs   # the decision table, on a manual clock
+node test/integration.test.mjs     # the plugin inside a REAL cordis app
+node test/client-bundle.test.mjs   # the browser bundle's contract
+```
+
+`integration.test.mjs` is the one that matters most: it boots a real
+`@deepseek-ai/cordis` application with stub services and asserts that `apply`
+runs, that `ctx.inject` fires, and that both HTTP routes register. An earlier
+version of this plugin read `ctx.get('webServer')` once at apply time and
+called `jobs.onJobsChanged` unguarded; it looked healthy while registering
+nothing in production, because a host-composition row mounts *during boot*,
+before its services exist.
+
+The suites need `@deepseek-ai/cordis`, `@deepseek-ai/cordis-plugin-timer`,
+`@deepseek-ai/schemastery` and `@deepseek-ai/cosmokit` resolvable from the
+repository. A checkout links them from the harness installation; `node_modules`
+is gitignored, so these links stay local:
+
+```powershell
+$repo  = 'G:\leetcode\dsh-work-done-bell'
+$dsh   = "$env:APPDATA\npm\node_modules\@deepseek-ai\dsh\node_modules\@deepseek-ai"
+$web   = "$env:USERPROFILE\.dsh\profiles\web\node_modules\@deepseek-ai"
+New-Item -ItemType Directory -Force -Path "$repo\node_modules\@deepseek-ai" | Out-Null
+foreach ($p in 'cordis','cordis-plugin-timer') {
+  New-Item -ItemType Junction -Path "$repo\node_modules\@deepseek-ai\$p" -Target "$dsh\$p"
+}
+foreach ($p in 'schemastery','cosmokit') {
+  New-Item -ItemType Junction -Path "$repo\node_modules\@deepseek-ai\$p" -Target "$web\$p"
+}
+```
+
 ## Layout
 
 ```
-lib/index.js      host half  — quiescence state machine, sound, HTTP route, tool
+lib/index.js      host half  — quiescence state machine, sound, HTTP route
 client/client.js  client half — shell.overlay toast stack and switch
 cordis.patch.yml  the composition row this package contributes
+test/             decision table, real-cordis integration, client contract
 ```
 
 ## License
