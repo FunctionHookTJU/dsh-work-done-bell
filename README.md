@@ -1,0 +1,110 @@
+# dsh-work-done-bell
+
+A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin that
+rings a **Windows system sound** when a session has *actually finished*, and
+shows a **bottom-right toast** naming the session that finished. A persistent
+bottom-right switch turns both off, and that preference is stored in a real
+settings namespace, so it survives a restart.
+
+## Why "idle" is not "done"
+
+`agent/status -> idle` means only that the agent's driver has nothing scheduled.
+Work routinely outlives it:
+
+- a `run_in_background` job keeps running and its settlement opens **another**
+  turn, and
+- a delegated subagent keeps running while its parent sits idle.
+
+Chiming on raw `idle` therefore rings two or three times per task. This plugin
+waits for **quiescence**: `idle` *and* no `running`/`stopping` job owned by the
+session *and* no running agent owned by it. A 90-second deadline bounds that
+wait, so a long build cannot swallow the notification; once the deadline has
+rung, the later true quiescence stays silent for the same episode.
+
+## What it sounds like
+
+The reason comes from the durable session log (`turn/end`), not from a guess:
+
+| `turn/end` reason | Sound | Toast |
+| --- | --- | --- |
+| `completed` | `Asterisk` (default notification) | yes |
+| `blocked` (a plugin rejected the step) | `Asterisk` | yes |
+| `max-tokens` (output ceiling hit) | `Asterisk` | yes |
+| `error` | `Hand` (critical stop) | yes |
+| `aborted` — including your own Esc/Stop | silent | no |
+| `interrupted` (crash-orphaned turn) | silent | no |
+
+Simultaneous completions within 2.5 s collapse into one sound, so five sessions
+finishing together do not stack five players.
+
+## Install
+
+From this directory:
+
+```sh
+dsh plugin --profile web add file:/absolute/path/to/dsh-work-done-bell
+```
+
+then add the package name to the profile's bundle list, in
+`<DSH_HOME>/profiles/web/package.json`:
+
+```json
+{
+  "dsh": {
+    "profile": {
+      "bundles": ["@deepseek-ai/dsh-base", "...", "dsh-work-done-bell"]
+    }
+  }
+}
+```
+
+Restart DSH. The plugin's own `cordis.patch.yml` inserts its row; nothing else
+in the composition needs editing.
+
+## Uninstall
+
+```sh
+dsh plugin --profile web remove dsh-work-done-bell
+```
+
+Remove it from `dsh.profile.bundles`, then restart. The
+`work-done-bell` namespace in `settings.yaml` is inert once the plugin is gone
+and can be deleted by hand.
+
+## The switch
+
+Bottom-right, always visible: *完成提示已开 / 完成提示已关*. It writes
+`work-done-bell.enabled` through the settings service, and both halves read it —
+the host half stops the sound, the browser half stops the toast. The state lives
+in `<DSH_HOME>/settings.yaml`, so it survives a restart.
+
+## Agent-side introspection
+
+The plugin registers a `chime_state` tool. Ask the agent to call it to see
+tracked statuses, the last `turn/end` reason per session, open quiescence
+episodes with their deadlines, the last sound exit code, and any error the
+plugin swallowed.
+
+## Requirements and known limits
+
+- **Windows only** for the sound: it plays through
+  `[System.Media.SystemSounds]`, executed via the composed `shell` service. On
+  other platforms the plugin loads and toasts, but stays silent. Porting it
+  means changing the command in `play()` to `afplay` / `paplay`.
+- The toast requires an open page; the sound does not.
+- The browser half polls the host every second over
+  `/dsh-work-done-bell/state`. There is no push channel: the sanctioned
+  direction of package communication is browser -> host.
+- Toasts label the session by a short id, not its title.
+
+## Layout
+
+```
+lib/index.js      host half  — quiescence state machine, sound, HTTP route, tool
+client/client.js  client half — shell.overlay toast stack and switch
+cordis.patch.yml  the composition row this package contributes
+```
+
+## License
+
+MIT

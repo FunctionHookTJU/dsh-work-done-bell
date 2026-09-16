@@ -1,0 +1,14 @@
+# dsh bundle patch: inserts this plugin into a profile's layer stack.
+#
+# A bundle patch is the composition layer a plugin owns, so installing this
+# package into a profile is enough — the row below is applied after the
+# profile's bundles and before the profile's own cordis.patch.yml.
+#
+# The row publishes no service, so it needs no `isolate` realm; it consumes the
+# host registries (`agents`, `jobs`, `shell`, `webServer`, `settings`, `timer`)
+# and registers into `tools` plus the client slot tree. It is deliberately a
+# HOST-plane row: it must see every session, not just the ones using one
+# preset.
+- insert:
+    - id: work-done-bell
+      name: 'dsh-work-done-bell'
