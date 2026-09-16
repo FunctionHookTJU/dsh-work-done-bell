@@ -58,8 +58,14 @@ then add the package name to the profile's bundle list, in
 }
 ```
 
-Restart DSH. The plugin's own `cordis.patch.yml` inserts its row; nothing else
-in the composition needs editing.
+(`dsh plugin add` reconciles that list itself when the installed package
+declares `dsh.bundle`. Restart DSH afterwards; nothing else in the composition
+needs editing.)
+
+> **Use `file:`, not `link:`.** The plugin resolves
+> `@deepseek-ai/schemastery` by walking up from its own directory into the
+> profile's `node_modules`. A `link:` install keeps the real path outside the
+> profile and the import fails at load.
 
 ## Uninstall
 
@@ -67,9 +73,9 @@ in the composition needs editing.
 dsh plugin --profile web remove dsh-work-done-bell
 ```
 
-Remove it from `dsh.profile.bundles`, then restart. The
-`work-done-bell` namespace in `settings.yaml` is inert once the plugin is gone
-and can be deleted by hand.
+Remove it from `dsh.profile.bundles` (which `dsh plugin remove` also reconciles),
+then restart. The `work-done-bell` namespace in `settings.yaml` is inert once
+the plugin is gone and can be deleted by hand.
 
 ## The switch
 
@@ -78,12 +84,21 @@ Bottom-right, always visible: *完成提示已开 / 完成提示已关*. It writ
 the host half stops the sound, the browser half stops the toast. The state lives
 in `<DSH_HOME>/settings.yaml`, so it survives a restart.
 
-## Agent-side introspection
+## Introspection
 
-The plugin registers a `chime_state` tool. Ask the agent to call it to see
-tracked statuses, the last `turn/end` reason per session, open quiescence
-episodes with their deadlines, the last sound exit code, and any error the
-plugin swallowed.
+There is no model-facing tool, on purpose: `@deepseek-ai/dsh-tools` is not
+present in the profile, and a plugin may only import what the profile already
+carries (ESM resolution ignores `NODE_PATH`). The state route carries the same
+information instead:
+
+```sh
+curl "http://127.0.0.1:3080/dsh-work-done-bell/state?verbose=1"
+```
+
+That returns tracked statuses, the last `turn/end` reason per session, open
+quiescence episodes with their deadlines, the last sound exit code, and any
+error the plugin swallowed. Without `?verbose=1` it returns only what the
+browser half needs.
 
 ## Requirements and known limits
 
