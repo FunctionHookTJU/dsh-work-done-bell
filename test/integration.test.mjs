@@ -37,9 +37,14 @@ async function boot() {
   const childOwners = new Map()
   let settingsValue = { enabled: true }
 
+  const specs = []
+  const policyRequests = []
+
   const world = {
     routes,
     sounds,
+    specs,
+    policyRequests,
     settingsUpdates,
     agents: [],
     roots: [],
@@ -75,10 +80,23 @@ async function boot() {
     },
   })
   app.provide('shell', {
-    resolve: (request) => ({ command: request.command }),
+    // Advertise a confining executor, which is what makes the plugin resolve a
+    // policy instead of sending a bare command: a confining service refuses an
+    // unpolicied command outright.
+    sandboxMode: 'workspace-write',
+    resolve: (request) => ({ ...request, command: request.command }),
     run: (spec) => {
+      specs.push(spec)
       sounds.push(spec.command)
       return Promise.resolve({ exitCode: 0, stdout: { text: '' }, stderr: { text: '' } })
+    },
+  })
+  app.provide('sandboxPolicy', {
+    defaultMode: 'workspace-write',
+    workspaceRoot: '/tmp',
+    resolve: (request) => {
+      policyRequests.push(request)
+      return { mode: 'danger-full-access', workspaceRoot: '/tmp' }
     },
   })
   app.provide('webServer', {
@@ -166,6 +184,29 @@ await check('an error turn rings Hand, a user stop stays silent', async () => {
   stopRun.app.emit('agent/status', { agent: stopAgent, status: 'idle' })
   await sleep(400)
   assert.equal(stopRun.world.sounds.length, 0, 'your own stop must be silent')
+})
+
+await check('a confining executor is handed a resolved policy, for the announcing session', async () => {
+  const { app, world } = await boot()
+  const agent = { id: SESSION }
+  world.agents = [agent]
+  world.roots = [agent]
+
+  const session = { id: SESSION }
+  app.emit('session/event', session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  app.emit('agent/status', { agent, status: 'idle' })
+  await sleep(400)
+
+  assert.equal(world.specs.length, 1, 'the command must have been dispatched')
+  const spec = world.specs[0]
+  assert.ok(spec.sandboxPolicy, 'a confining executor must receive a policy, not a bare command')
+  assert.equal(spec.sandboxPolicy.mode, 'danger-full-access')
+  assert.equal(world.policyRequests.length, 1)
+  assert.equal(
+    world.policyRequests[0].session,
+    session,
+    'the policy must be resolved for the session whose work the bell announces',
+  )
 })
 
 await check('the state route reports the completion, and the switch persists', async () => {

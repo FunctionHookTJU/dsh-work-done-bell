@@ -106,6 +106,17 @@ browser half needs.
   `[System.Media.SystemSounds]`, executed via the composed `shell` service. On
   other platforms the plugin loads and toasts, but stays silent. Porting it
   means changing the command in `play()` to `afplay` / `paplay`.
+- **The sound command carries a resolved sandbox policy.** A confining shell
+  service refuses a command that arrives without one, and the deployment
+  default may be a mode the host cannot enforce at all — on the machine this
+  was built on, `workspace-write` fails because the Windows ACL runner wants a
+  temp root outside the workspace while the workspace is the user profile, so
+  *nothing* runs confined and an unpolicied command is simply refused. The
+  policy is therefore resolved per chime for the session being announced
+  (`sandboxPolicy.resolve({ session })`), which is that session's own
+  authority, never a widening of it. On such a host a session confined to
+  `workspace-write` stays silent; `?verbose=1` reports the reason in
+  `lastError` and the resolved mode in `lastPolicy`.
 - The toast requires an open page; the sound does not.
 - The browser half polls the host every second over
   `/dsh-work-done-bell/state`. There is no push channel: the sanctioned
