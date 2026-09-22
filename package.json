@@ -37,6 +37,15 @@
     "sound"
   ],
   "license": "MIT",
+  "author": "FunctionHookTJU",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FunctionHookTJU/dsh-work-done-bell.git"
+  },
+  "homepage": "https://github.com/FunctionHookTJU/dsh-work-done-bell#readme",
+  "bugs": {
+    "url": "https://github.com/FunctionHookTJU/dsh-work-done-bell/issues"
+  },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.2",
     "@deepseek-ai/schemastery": "^3.18.2"

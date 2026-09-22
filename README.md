@@ -39,9 +39,10 @@ finishing together do not stack five players.
 
 ## Install
 
-From this directory:
+Clone the repository, then install it from the directory you cloned into:
 
 ```sh
+git clone https://github.com/FunctionHookTJU/dsh-work-done-bell
 dsh plugin --profile web add file:/absolute/path/to/dsh-work-done-bell
 ```
 
@@ -148,7 +149,7 @@ repository. A checkout links them from the harness installation; `node_modules`
 is gitignored, so these links stay local:
 
 ```powershell
-$repo  = 'G:\leetcode\dsh-work-done-bell'
+$repo  = (Get-Location).Path   # this checkout
 $dsh   = "$env:APPDATA\npm\node_modules\@deepseek-ai\dsh\node_modules\@deepseek-ai"
 $web   = "$env:USERPROFILE\.dsh\profiles\web\node_modules\@deepseek-ai"
 New-Item -ItemType Directory -Force -Path "$repo\node_modules\@deepseek-ai" | Out-Null
