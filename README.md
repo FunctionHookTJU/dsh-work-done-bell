@@ -1,5 +1,7 @@
 # dsh-work-done-bell
 
+**English** | [简体中文](README.zh-CN.md)
+
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin that
 rings a **Windows system sound** when a session has *actually finished*, and
 shows a **bottom-right toast** naming the session that finished. A persistent
@@ -126,13 +128,14 @@ browser half needs.
 
 ## Development
 
-Three suites, all runnable with no harness running:
+Four suites, all runnable with no harness running:
 
 ```sh
-npm test                           # all three
+npm test                           # all four
 node test/state-machine.test.mjs   # the decision table, on a manual clock
 node test/integration.test.mjs     # the plugin inside a REAL cordis app
 node test/client-bundle.test.mjs   # the browser bundle's contract
+node test/docs-parity.test.mjs     # the two readmes' shared skeleton
 ```
 
 `integration.test.mjs` is the one that matters most: it boots a real
@@ -161,13 +164,18 @@ foreach ($p in 'schemastery','cosmokit') {
 }
 ```
 
+`docs-parity.test.mjs` guards the two readmes against drift: the same heading
+skeleton, the same code blocks, the same tables, the same inline technical
+terms. It cannot judge the prose, but it fails the moment one language grows a
+section the other lacks.
+
 ## Layout
 
 ```
 lib/index.js      host half  — quiescence state machine, sound, HTTP route
 client/client.js  client half — shell.overlay toast stack and switch
 cordis.patch.yml  the composition row this package contributes
-test/             decision table, real-cordis integration, client contract
+test/             decision table, real-cordis integration, client + readme contracts
 ```
 
 ## License
