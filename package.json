@@ -1,7 +1,7 @@
 {
   "name": "dsh-work-done-bell",
-  "version": "0.1.0",
-  "description": "Rings a Windows system sound (and shows a bottom-right toast) when a DeepSeek Harness session has actually finished all of its work — idle plus no live background job and no running subagent.",
+  "version": "0.3.0",
+  "description": "Plays a bundled completion chime (and shows a bottom-right toast) when a DeepSeek Harness session has actually finished all of its work — idle plus no live background job and no running subagent.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -13,6 +13,7 @@
   "files": [
     "lib",
     "client",
+    "assets",
     "test",
     "cordis.patch.yml",
     "README.md",
@@ -20,7 +21,11 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node test/state-machine.test.mjs && node test/integration.test.mjs && node test/client-bundle.test.mjs && node test/docs-parity.test.mjs"
+    "test": "node test/state-machine.test.mjs && node test/integration.test.mjs && node test/client-bundle.test.mjs && node test/docs-parity.test.mjs",
+    "test:profile": "node test/profile-install.test.mjs"
+  },
+  "engines": {
+    "dsh": "^0.4.0-rc.1"
   },
   "dsh": {
     "bundle": {
@@ -48,7 +53,7 @@
     "url": "https://github.com/FunctionHookTJU/dsh-work-done-bell/issues"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.2",
-    "@deepseek-ai/schemastery": "^3.18.2"
+    "@deepseek-ai/cordis": "^4.3.0",
+    "@deepseek-ai/schemastery": "^3.18.4"
   }
 }

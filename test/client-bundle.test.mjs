@@ -9,8 +9,9 @@
  *      registration, and nothing else runs at load time;
  *   2. the id is the package name, which is how the boot graph addresses it;
  *   3. the factory returns `{ apply, inject }`;
- *   4. `apply(ctx)` registers into `shell.overlay` under an id of its own;
- *   5. the component builds a tree without throwing.
+ *   4. `apply(ctx)` registers into `shell.overlay` and `plugins.bundle.settings`
+ *      under ids of its own;
+ *   5. both components build a tree without throwing.
  *
  * `useEffect` is left as a no-op on purpose, so no polling or fetch happens.
  *
@@ -44,11 +45,13 @@ const fakeWindow = {
 }
 
 /** Just enough React to build a tree without a reconciler. */
+const stateOverrides = []
 const fakeReact = {
   createElement(type, props, ...children) {
     return { type, props: props ?? {}, children: children.flat(Infinity) }
   },
   useState(initial) {
+    if (stateOverrides.length > 0) return [stateOverrides.shift(), () => {}]
     return [initial, () => {}]
   },
   useEffect() {},
@@ -92,7 +95,7 @@ check('the factory requires only react and exports apply/inject', () => {
 
 const exports_ = factory(() => fakeReact)
 
-check('apply inserts a stylesheet and fills shell.overlay with its own id', () => {
+check('apply inserts a stylesheet and registers the overlay and settings entries', () => {
   const inserted = []
   const registrations = []
   const doc = {
@@ -110,7 +113,6 @@ check('apply inserts a stylesheet and fills shell.overlay with its own id', () =
     },
     slots: {
       inject(key, callback) {
-        assert.equal(key, 'shell.overlay')
         return callback()
       },
       register(options, component) {
@@ -122,10 +124,15 @@ check('apply inserts a stylesheet and fills shell.overlay with its own id', () =
 
   exports_.apply(ctx)
   assert.equal(inserted.length, 1, 'the bundle owns one stylesheet')
-  assert.equal(registrations.length, 1)
-  assert.equal(registrations[0].options.name, 'shell.overlay')
-  assert.equal(registrations[0].options.id, 'work-done-bell', 'a fresh id is additive, never a replacement')
-  assert.equal(typeof registrations[0].component, 'function')
+  assert.equal(registrations.length, 2)
+  const overlay = registrations.find((registration) => registration.options.name === 'shell.overlay')
+  const settings = registrations.find((registration) => registration.options.name === 'plugins.bundle.settings')
+  assert.ok(overlay, 'the overlay entry must register')
+  assert.ok(settings, 'the settings entry must register')
+  assert.equal(overlay.options.id, 'work-done-bell', 'a fresh id is additive, never a replacement')
+  assert.equal(settings.options.id, 'work-done-bell-volume')
+  assert.equal(typeof overlay.component, 'function')
+  assert.equal(typeof settings.component, 'function')
 })
 
 check('the component builds the switch without throwing', () => {
@@ -145,4 +152,72 @@ check('the component builds the switch without throwing', () => {
   const tree = captured[0]({})
   const text = textOf(tree)
   assert.ok(text.includes('完成提示已开'), 'the switch must render its on-state label, got: ' + text)
+})
+
+check('a completion toast shows the workspace and session names, falling back to the short id', () => {
+  const captured = []
+  const ctx = {
+    effect: () => () => {},
+    slots: {
+      inject: (_key, callback) => callback(),
+      register: (_options, component) => {
+        captured.push(component)
+        return () => {}
+      },
+    },
+  }
+  exports_.apply(ctx)
+  const overlay = captured[0]
+
+  try {
+    stateOverrides.push(true, [
+      {
+        rev: 1,
+        sessionId: 'session-1234567890',
+        kind: 'ok',
+        workspaceTitle: 'dsh-work-done-bell',
+        sessionTitle: '修复完成提醒名称',
+      },
+    ])
+    const named = textOf(overlay({}))
+    assert.ok(named.includes('dsh-work-done-bell · 修复完成提醒名称'), 'toast must show workspace + session, got: ' + named)
+    assert.ok(!named.includes('…'), 'the session id fallback must not appear when names are present, got: ' + named)
+
+    stateOverrides.push(true, [
+      { rev: 2, sessionId: 'session-1234567890', kind: 'ok', workspaceTitle: '', sessionTitle: '' },
+    ])
+    const fallback = textOf(overlay({}))
+    assert.ok(fallback.includes('…'), 'the short session id remains the last-resort fallback, got: ' + fallback)
+  } finally {
+    stateOverrides.length = 0
+  }
+})
+
+check('the settings entry renders the volume control only for this bundle', () => {
+  const captured = []
+  const ctx = {
+    effect: () => () => {},
+    slots: {
+      inject: (_key, callback) => callback(),
+      register: (options, component) => {
+        captured.push({ options, component })
+        return () => {}
+      },
+    },
+  }
+  exports_.apply(ctx)
+  const entry = captured.find((item) => item.options.name === 'plugins.bundle.settings')
+  assert.ok(entry)
+
+  assert.equal(entry.component({ subject: { kind: 'bundle', pkg: { name: 'another-plugin' } } }), null)
+  assert.equal(entry.component({ subject: { kind: 'row', pkg: { name: 'dsh-work-done-bell' } } }), null)
+
+  const tree = entry.component({ subject: { kind: 'bundle', pkg: { name: 'dsh-work-done-bell' } } })
+  // VolumeSettings returns `<VolumeControl />`; this fake React does not
+  // reconcile function components, so evaluate that one level explicitly.
+  const controlTree = typeof tree.type === 'function' ? tree.type(tree.props) : tree
+  const text = textOf(controlTree)
+  assert.ok(text.includes('完成提示音音量'), 'the volume control must render its title, got: ' + text)
+  assert.ok(text.includes('试听'), 'the volume control must offer a preview button, got: ' + text)
+  assert.ok(text.includes('100%'), 'the slider must show its current value, got: ' + text)
 })

@@ -3,10 +3,11 @@
 **English** | [简体中文](README.zh-CN.md)
 
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin that
-rings a **Windows system sound** when a session has *actually finished*, and
+plays a **bundled completion chime** when a session has *actually finished*, and
 shows a **bottom-right toast** naming the session that finished. A persistent
-bottom-right switch turns both off, and that preference is stored in a real
-settings namespace, so it survives a restart.
+bottom-right switch turns both off, and that preference is stored in the active
+profile's Cordis patch, so it survives a restart. This release targets
+DSH 0.4.0-rc.1 and newer 0.4.x releases.
 
 ## Why "idle" is not "done"
 
@@ -19,9 +20,10 @@ Work routinely outlives it:
 
 Chiming on raw `idle` therefore rings two or three times per task. This plugin
 waits for **quiescence**: `idle` *and* no `running`/`stopping` job owned by the
-session *and* no running agent owned by it. A 90-second deadline bounds that
-wait, so a long build cannot swallow the notification; once the deadline has
-rung, the later true quiescence stays silent for the same episode.
+session *and* no running subagent in its runtime tree (`subagents.rootOf`). A
+90-second deadline bounds that wait, so a long build cannot swallow the
+notification; once the deadline has rung, the later true quiescence stays silent
+for the same episode.
 
 ## What it sounds like
 
@@ -29,12 +31,14 @@ The reason comes from the durable session log (`turn/end`), not from a guess:
 
 | `turn/end` reason | Sound | Toast |
 | --- | --- | --- |
-| `completed` | `Asterisk` (default notification) | yes |
-| `blocked` (a plugin rejected the step) | `Asterisk` | yes |
-| `max-tokens` (output ceiling hit) | `Asterisk` | yes |
+| `completed` | `assets/complete.mp3` (bundled cue) | yes |
+| `blocked` (a plugin rejected the step) | `assets/complete.mp3` | yes |
+| `max-tokens` (output ceiling hit) | `assets/complete.mp3` | yes |
 | `error` | `Hand` (critical stop) | yes |
 | `aborted` — including your own Esc/Stop | silent | no |
 | `interrupted` (crash-orphaned turn) | silent | no |
+
+Normal completion plays `assets/complete.mp3`.
 
 Simultaneous completions within 2.5 s collapse into one sound, so five sessions
 finishing together do not stack five players.
@@ -77,15 +81,26 @@ dsh plugin --profile web remove dsh-work-done-bell
 ```
 
 Remove it from `dsh.profile.bundles` (which `dsh plugin remove` also reconciles),
-then restart. The `work-done-bell` namespace in `settings.yaml` is inert once
-the plugin is gone and can be deleted by hand.
+then restart. The `work-done-bell` row left in the profile's `cordis.patch.yml` is
+inert once the plugin is gone and can be deleted by hand.
 
-## The switch
+## The switch and volume
 
-Bottom-right, always visible: *完成提示已开 / 完成提示已关*. It writes
-`work-done-bell.enabled` through the settings service, and both halves read it —
-the host half stops the sound, the browser half stops the toast. The state lives
-in `<DSH_HOME>/settings.yaml`, so it survives a restart.
+Bottom-right, always visible: *完成提示已开 / 完成提示已关*. It writes the
+`enabled` field of this row's own `Config` through `configEditor`, and both halves
+read it — the host half stops the sound, the browser half stops the toast. The
+value lands in the active profile's `cordis.patch.yml`, so it survives a restart.
+
+On the `dsh-work-done-bell` **Plugins** page, under **Settings**, a
+**完成提示音音量** slider and a **试听** button adjust the cue. The slider writes
+`volume` (0-100, default 100) into the same `Config` through `configEditor`; the
+change applies immediately and persists across restarts. `试听` plays the cue at
+the current slider value without touching session state. Error turns still use
+the system `Hand` sound.
+
+`Config.enabled` and `Config.volume` are declared `volatile()`, which needs
+`@deepseek-ai/schemastery` 3.18.4; on an older parser the switch still persists
+and still works, it just costs one remount of the row.
 
 ## Introspection
 
@@ -105,10 +120,19 @@ browser half needs.
 
 ## Requirements and known limits
 
-- **Windows only** for the sound: it plays through
-  `[System.Media.SystemSounds]`, executed via the composed `shell` service. On
-  other platforms the plugin loads and toasts, but stays silent. Porting it
-  means changing the command in `play()` to `afplay` / `paplay`.
+- **DSH 0.4.0-rc.1 or newer 0.4.x.** The manifest declares `engines.dsh` as
+  `^0.4.0-rc.1`. The 0.4.0 runtime moved the timer service to `std:timer`,
+  replaced `agents.roots()`/`agents.isOwnedBy()` with session origin plus
+  `subagents.rootOf()`, replaced `jobs.onJobsChanged()` with
+  `jobs.events.subscribe()`, and replaced `shell.run()` with `shell.execute()`.
+  Those are the surfaces this release uses; on an older DSH it is refused by
+  `engines.dsh` instead of failing at runtime.
+- **Windows only** for the sound: normal completion is played with
+  `mciSendString` and the `mpegvideo` device via the composed `shell` service,
+  which is what lets every chime carry its own volume. An errored turn still
+  uses `[System.Media.SystemSounds]::Hand`. On other platforms the plugin loads
+  and toasts, but stays silent. Porting it means changing the command in
+  `play()` to `afplay` / `paplay`.
 - **The sound command carries a resolved sandbox policy.** A confining shell
   service refuses a command that arrives without one, and the deployment
   default may be a mode the host cannot enforce at all — on the machine this
@@ -124,7 +148,8 @@ browser half needs.
 - The browser half polls the host every second over
   `/dsh-work-done-bell/state`. There is no push channel: the sanctioned
   direction of package communication is browser -> host.
-- Toasts label the session by a short id, not its title.
+- Toasts show the workspace name and the session title; the short session id
+  appears only as a fallback when those names are unavailable.
 
 ## Development
 
@@ -138,29 +163,36 @@ node test/client-bundle.test.mjs   # the browser bundle's contract
 node test/docs-parity.test.mjs     # the two readmes' shared skeleton
 ```
 
+A fifth is opt-in, because it needs an installed profile rather than a plain
+checkout, and it skips cleanly when there is none:
+
+```sh
+npm run test:profile               # load the plugin as INSTALLED, from its profile
+```
+
 `integration.test.mjs` is the one that matters most: it boots a real
 `@deepseek-ai/cordis` application with stub services and asserts that `apply`
 runs, that `ctx.inject` fires, and that both HTTP routes register. An earlier
 version of this plugin read `ctx.get('webServer')` once at apply time and
-called `jobs.onJobsChanged` unguarded; it looked healthy while registering
+called a lifecycle hook unguarded; it looked healthy while registering
 nothing in production, because a host-composition row mounts *during boot*,
 before its services exist.
 
-The suites need `@deepseek-ai/cordis`, `@deepseek-ai/cordis-plugin-timer`,
-`@deepseek-ai/schemastery` and `@deepseek-ai/cosmokit` resolvable from the
-repository. A checkout links them from the harness installation; `node_modules`
-is gitignored, so these links stay local:
+The suites need `@deepseek-ai/cordis` 4.3.0,
+`@deepseek-ai/cordis-plugin-timer` 1.4.0, `@deepseek-ai/schemastery` 3.21.0 and
+`@deepseek-ai/cosmokit` 1.11.0, resolvable from the repository. `node_modules`
+is gitignored, so these links stay local. The timer version matters: 1.4.0
+registers the `std:timer` service the plugin injects, while an older timer
+registers `timer` and the plugin never activates. On DSH Desktop the packages
+live inside `app.asar`; link to copies extracted from the installation, or
+matching releases, rather than a stale global npm copy:
 
 ```powershell
 $repo  = (Get-Location).Path   # this checkout
-$dsh   = "$env:APPDATA\npm\node_modules\@deepseek-ai\dsh\node_modules\@deepseek-ai"
-$web   = "$env:USERPROFILE\.dsh\profiles\web\node_modules\@deepseek-ai"
+$dsh   = "<extracted DSH 0.4.0-rc.1>\node_modules\@deepseek-ai"
 New-Item -ItemType Directory -Force -Path "$repo\node_modules\@deepseek-ai" | Out-Null
-foreach ($p in 'cordis','cordis-plugin-timer') {
+foreach ($p in 'cordis','cordis-plugin-timer','schemastery','cosmokit') {
   New-Item -ItemType Junction -Path "$repo\node_modules\@deepseek-ai\$p" -Target "$dsh\$p"
-}
-foreach ($p in 'schemastery','cosmokit') {
-  New-Item -ItemType Junction -Path "$repo\node_modules\@deepseek-ai\$p" -Target "$web\$p"
 }
 ```
 

@@ -33,9 +33,9 @@ const check = async (label, fn) => {
 async function boot() {
   const routes = new Map()
   const sounds = []
-  const settingsUpdates = []
-  const childOwners = new Map()
-  let settingsValue = { enabled: true }
+  const configEdits = []
+  const treeRoots = new Map()
+  let configValue = { enabled: true, volume: 100 }
 
   const specs = []
   const policyRequests = []
@@ -45,21 +45,30 @@ async function boot() {
     sounds,
     specs,
     policyRequests,
-    settingsUpdates,
+    configEdits,
     agents: [],
-    roots: [],
     jobs: new Map(),
-    get settingsValue() {
-      return settingsValue
+    jobListener: null,
+    jobFilter: null,
+    treeRoots,
+    workspaceTitle: 'dsh-work-done-bell',
+    sessionTitle: '修复完成提醒名称',
+    get configValue() {
+      return configValue
     },
   }
 
-  const settingsScope = {
-    get: () => ({ ...settingsValue }),
-    watch: () => () => {},
-    update: async (patch) => {
-      settingsUpdates.push(patch)
-      settingsValue = { ...settingsValue, ...patch }
+  // `apply` receives the resolved Config: `enabled` is a volatile reference
+  // with `.get()`. This harness supplies the same shape, backed by the mutable
+  // `configValue` the stub config editor commits into.
+  const configRef = { get: () => configValue.enabled }
+  const volumeRef = { get: () => configValue.volume }
+  const config = { enabled: configRef, volume: volumeRef }
+  const configEditor = {
+    edit: async (_entry, change) => {
+      const next = change({ ...configValue })
+      configEdits.push(next)
+      configValue = { ...configValue, ...next }
     },
   }
 
@@ -67,28 +76,31 @@ async function boot() {
   app.plugin(TimerService)
   app.provide('agents', {
     list: () => world.agents,
-    roots: () => world.roots,
-    isOwnedBy: (id, owner) => childOwners.get(id) === owner.id,
+    get: (id) => world.agents.find((agent) => agent.id === id),
+  })
+  app.provide('subagents', {
+    rootOf: (agent) => world.treeRoots.get(agent.id) ?? agent,
   })
   app.provide('jobs', {
-    list: (agent) => world.jobs.get(agent.id) ?? [],
-    onJobsChanged: (fn) => {
-      world.jobsChanged = fn
-      return () => {
-        world.jobsChanged = null
-      }
+    list: (caller) => world.jobs.get(caller) ?? [],
+    events: {
+      subscribe: (filter, fn) => {
+        world.jobFilter = filter
+        world.jobListener = fn
+        return () => {
+          world.jobListener = null
+        }
+      },
     },
   })
   app.provide('shell', {
-    // Advertise a confining executor, which is what makes the plugin resolve a
-    // policy instead of sending a bare command: a confining service refuses an
-    // unpolicied command outright.
-    sandboxMode: 'workspace-write',
     resolve: (request) => ({ ...request, command: request.command }),
-    run: (spec) => {
+    execute: (spec) => {
       specs.push(spec)
       sounds.push(spec.command)
-      return Promise.resolve({ exitCode: 0, stdout: { text: '' }, stderr: { text: '' } })
+      return Promise.resolve({
+        result: () => Promise.resolve({ exitCode: 0, stdout: { text: '' }, stderr: { text: '' }, timedOut: false, aborted: false }),
+      })
     },
   })
   app.provide('sandboxPolicy', {
@@ -105,15 +117,40 @@ async function boot() {
       return () => routes.delete(route.path)
     },
   })
-  app.provide('settings', { register: () => settingsScope })
+  app.provide('settings', { configure: () => () => {} })
+  app.provide('workspaceRegistry', {
+    resolveBySession: (id) => (id === SESSION ? { title: world.workspaceTitle } : undefined),
+  })
+  app.provide('sessionTitle', {
+    get: (session) => ({ title: world.sessionTitle }),
+  })
+  app.provide('configEditor', configEditor)
+  // The Loader entry a real composition carries; without it the plugin
+  // deliberately refuses to write and keeps the switch session-only.
+  const ownEntry = { id: 'work-done-bell', name: 'dsh-work-done-bell', options: { id: 'work-done-bell', name: 'dsh-work-done-bell' } }
+  app.provide('loader', { entries: () => [ownEntry] })
 
-  await app.plugin({ name: bell.name, inject: bell.inject, apply: bell.apply })
-  return { app, world, childOwners }
+  // A bare cordis app passes the raw config to a plugin without a Config
+  // schema, which keeps this harness's live reference as the one `apply` reads.
+  app.plugin({
+    name: bell.name,
+    inject: bell.inject,
+    apply(ctx, resolved) {
+      return bell.apply(ctx, resolved)
+    },
+  }, config)
+  // `ctx.inject` callbacks settle on the service-ready microtask, one turn
+  // after the plugin promise resolves.
+  await sleep(50)
+  assert.equal(routes.size, 4, 'the plugin must activate and register its routes')
+  return { app, world, config }
 }
 
 const soundName = (command) => {
   const match = /SystemSounds\]::(\w+)\.Play/.exec(command)
-  return match === null ? command : match[1]
+  if (match !== null) return match[1]
+  if (command.includes('mciSendString') && command.includes('WDB_SOUND_FILE')) return 'complete'
+  return command
 }
 
 /** Minimal IncomingMessage/ServerResponse pair for a registered web route. */
@@ -140,44 +177,55 @@ function callRoute(handler, { method = 'GET', url, body }) {
 
 console.log('dsh-work-done-bell integration (real cordis)')
 
-await check('the plugin activates and both HTTP routes register', async () => {
+await check('the plugin activates and all HTTP routes register', async () => {
   const { world } = await boot()
-  assert.equal(world.routes.size, 2, 'expected the state route and the enabled route')
+  assert.equal(world.routes.size, 4, 'expected state, enabled, volume and preview routes')
   assert.ok(world.routes.has('/dsh-work-done-bell/state'))
   assert.ok(world.routes.has('/dsh-work-done-bell/enabled'))
+  assert.ok(world.routes.has('/dsh-work-done-bell/volume'))
+  assert.ok(world.routes.has('/dsh-work-done-bell/preview'))
+  assert.deepEqual(bell.inject, ['std:timer'], '0.4.0-alpha.2 moved the timer service key to std:timer')
+})
+
+await check('the exported Config exposes a live enabled reference', async () => {
+  const resolved = bell.Config({})
+  assert.equal(typeof resolved.enabled.get, 'function')
+  assert.equal(resolved.enabled.get(), true)
+  assert.equal(typeof resolved.volume.get, 'function')
+  assert.equal(resolved.volume.get(), 100)
+  assert.equal(bell.Config({ enabled: false }).enabled.get(), false)
+  assert.equal(bell.Config({ volume: 40 }).volume.get(), 40)
 })
 
 await check('a completed turn rings through the real timer mixin', async () => {
   const { app, world } = await boot()
-  const agent = { id: SESSION }
+  const agent = { id: SESSION, session: { id: SESSION, header: { id: SESSION } } }
   world.agents = [agent]
-  world.roots = [agent]
 
-  app.emit('session/event', { id: SESSION }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  app.emit('session/event', agent.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   app.emit('agent/status', { agent, status: 'idle' })
 
   assert.equal(world.sounds.length, 0, 'must not ring before the settle delay elapses')
   await sleep(400)
   assert.equal(world.sounds.length, 1)
-  assert.equal(soundName(world.sounds[0]), 'Asterisk')
+  assert.equal(soundName(world.sounds[0]), 'complete')
+  assert.equal(world.specs[0].env.WDB_VOLUME, '1000', 'the default volume is full scale')
 })
 
 await check('an error turn rings Hand, a user stop stays silent', async () => {
   const errorRun = await boot()
-  const errorAgent = { id: SESSION }
+  const errorAgent = { id: SESSION, session: { id: SESSION, header: { id: SESSION } } }
   errorRun.world.agents = [errorAgent]
-  errorRun.world.roots = [errorAgent]
-  errorRun.app.emit('session/event', { id: SESSION }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error' } } })
+  errorRun.app.emit('session/event', errorAgent.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error' } } })
   errorRun.app.emit('agent/status', { agent: errorAgent, status: 'idle' })
   await sleep(400)
   assert.equal(errorRun.world.sounds.length, 1)
   assert.equal(soundName(errorRun.world.sounds[0]), 'Hand')
 
   const stopRun = await boot()
-  const stopAgent = { id: SESSION }
+  const stopAgent = { id: SESSION, session: { id: SESSION, header: { id: SESSION } } }
   stopRun.world.agents = [stopAgent]
-  stopRun.world.roots = [stopAgent]
-  stopRun.app.emit('session/event', { id: SESSION }, {
+  stopRun.app.emit('session/event', stopAgent.session, {
     type: 'turn/end',
     data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } },
   })
@@ -188,9 +236,8 @@ await check('an error turn rings Hand, a user stop stays silent', async () => {
 
 await check('a confining executor is handed a resolved policy, for the announcing session', async () => {
   const { app, world } = await boot()
-  const agent = { id: SESSION }
+  const agent = { id: SESSION, session: { id: SESSION, header: { id: SESSION } } }
   world.agents = [agent]
-  world.roots = [agent]
 
   const session = { id: SESSION }
   app.emit('session/event', session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
@@ -210,12 +257,11 @@ await check('a confining executor is handed a resolved policy, for the announcin
 })
 
 await check('the state route reports the completion, and the switch persists', async () => {
-  const { app, world } = await boot()
-  const agent = { id: SESSION }
+  const { app, world, config } = await boot()
+  const agent = { id: SESSION, session: { id: SESSION, header: { id: SESSION } } }
   world.agents = [agent]
-  world.roots = [agent]
 
-  app.emit('session/event', { id: SESSION }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  app.emit('session/event', agent.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   app.emit('agent/status', { agent, status: 'idle' })
   await sleep(400)
 
@@ -223,10 +269,16 @@ await check('the state route reports the completion, and the switch persists', a
   const reading = await callRoute(stateHandler, { method: 'GET', url: '/dsh-work-done-bell/state?since=0&verbose=1' })
   assert.equal(reading.status, 200)
   assert.equal(reading.json.rev, 1)
+  assert.equal(reading.json.enabled, true, 'the route must report the Config value')
+  assert.equal(reading.json.volume, 100, 'the route must report the Config volume')
   assert.equal(reading.json.events.length, 1)
   assert.equal(reading.json.events[0].sessionId, SESSION)
+  assert.equal(reading.json.events[0].workspaceTitle, 'dsh-work-done-bell')
+  assert.equal(reading.json.events[0].sessionTitle, '修复完成提醒名称')
   assert.equal(reading.json.diagnostics.services.shell, 'present')
+  assert.equal(reading.json.diagnostics.services.subagents, 'present')
   assert.equal(reading.json.diagnostics.services.settings, 'present')
+  assert.equal(reading.json.diagnostics.services.configEditor, 'present')
   assert.deepEqual(reading.json.diagnostics.rootSessions, [SESSION])
   assert.equal(reading.json.diagnostics.lastError, '')
 
@@ -237,28 +289,91 @@ await check('the state route reports the completion, and the switch persists', a
     body: JSON.stringify({ on: false }),
   })
   assert.equal(writing.json.enabled, false)
-  assert.deepEqual(world.settingsUpdates, [{ enabled: false }], 'the switch must persist through settings')
-  assert.equal(world.settingsValue.enabled, false)
+  assert.deepEqual(world.configEdits, [{ enabled: false, volume: 100 }], 'the switch must persist through the config editor')
+
+  const after = await callRoute(stateHandler, { method: 'GET', url: '/dsh-work-done-bell/state' })
+  assert.equal(after.json.enabled, false, 'the browser half must see the committed value')
+})
+
+await check('the volume route persists a value and preview plays at that volume', async () => {
+  const { world } = await boot()
+  const volumeHandler = world.routes.get('/dsh-work-done-bell/volume')
+  const previewHandler = world.routes.get('/dsh-work-done-bell/preview')
+
+  const invalid = await callRoute(volumeHandler, {
+    method: 'POST',
+    url: '/dsh-work-done-bell/volume',
+    body: JSON.stringify({ volume: null }),
+  })
+  assert.equal(invalid.status, 400)
+
+  const writing = await callRoute(volumeHandler, {
+    method: 'POST',
+    url: '/dsh-work-done-bell/volume',
+    body: JSON.stringify({ volume: 42 }),
+  })
+  assert.equal(writing.status, 200)
+  assert.equal(writing.json.volume, 42)
+  assert.deepEqual(world.configEdits, [{ enabled: true, volume: 42 }])
+
+  const state = await callRoute(world.routes.get('/dsh-work-done-bell/state'), { method: 'GET', url: '/dsh-work-done-bell/state' })
+  assert.equal(state.json.volume, 42)
+
+  const preview = await callRoute(previewHandler, {
+    method: 'POST',
+    url: '/dsh-work-done-bell/preview',
+    body: JSON.stringify({ volume: 20 }),
+  })
+  assert.equal(preview.status, 200)
+  assert.equal(preview.json.ok, true)
+  assert.equal(world.specs.length, 1)
+  assert.equal(world.specs[0].env.WDB_VOLUME, '200')
+  assert.equal(soundName(world.specs[0].command), 'complete')
+  const afterPreview = await callRoute(world.routes.get('/dsh-work-done-bell/state'), { method: 'GET', url: '/dsh-work-done-bell/state' })
+  assert.equal(afterPreview.json.soundCount, 0, 'preview must not count as a session chime')
 })
 
 await check('a session with a live background job is deferred, then rings on settlement', async () => {
   const { app, world } = await boot()
-  const agent = { id: SESSION }
+  const agent = { id: SESSION, session: { id: SESSION, header: { id: SESSION } } }
   world.agents = [agent]
-  world.roots = [agent]
-  world.jobs.set(SESSION, [{ id: 'bash-1', status: 'running' }])
+  world.jobs.set(SESSION, [{ id: 'bash-1', status: 'running', owner: SESSION }])
 
-  app.emit('session/event', { id: SESSION }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  app.emit('session/event', agent.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   app.emit('agent/status', { agent, status: 'idle' })
   await sleep(400)
   assert.equal(world.sounds.length, 0, 'a live job must hold the bell back')
 
-  assert.equal(typeof world.jobsChanged, 'function', 'the plugin must subscribe to job changes')
-  world.jobs.set(SESSION, [{ id: 'bash-1', status: 'completed' }])
-  world.jobsChanged(agent)
+  assert.equal(typeof world.jobListener, 'function', 'the plugin must subscribe to job changes')
+  assert.deepEqual(world.jobFilter, { owners: 'all' }, 'the subscription must see every job owner')
+  world.jobs.set(SESSION, [{ id: 'bash-1', status: 'completed', owner: SESSION }])
+  world.jobListener({ type: 'settled' })
   await sleep(100)
   assert.equal(world.sounds.length, 1, 'the bell rings once the job has settled')
-  assert.equal(soundName(world.sounds[0]), 'Asterisk')
+  assert.equal(soundName(world.sounds[0]), 'complete')
+})
+
+await check('a running subagent defers the parent until the child is idle', async () => {
+  const { app, world } = await boot()
+  const parent = { id: SESSION, session: { id: SESSION, header: { id: SESSION } } }
+  const child = {
+    id: 'session-child',
+    session: { id: 'session-child', header: { id: 'session-child', origin: 'subagent', parentSession: SESSION } },
+  }
+  world.agents = [parent, child]
+  world.treeRoots.set(child.id, parent)
+
+  app.emit('agent/status', { agent: child, status: 'running' })
+  app.emit('session/event', parent.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  app.emit('agent/status', { agent: parent, status: 'idle' })
+  await sleep(400)
+  assert.equal(world.sounds.length, 0, 'the running child delegates work inside the parent session')
+
+  app.emit('session/event', child.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  app.emit('agent/status', { agent: child, status: 'idle' })
+  await sleep(200)
+  assert.equal(world.sounds.length, 1, 'the parent rings once its tree is quiescent')
+  assert.equal(soundName(world.sounds[0]), 'complete')
 })
 
 console.log('\n' + passed + ' checks passed')
