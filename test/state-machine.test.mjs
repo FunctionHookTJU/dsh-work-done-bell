@@ -48,7 +48,7 @@ function makeWorld() {
     /** The filter the plugin subscribed with. */
     jobFilter: null,
     /** The Config reference the Loader would commit a volatile edit into. */
-    configValue: { enabled: true, volume: 100, soundPath: '' },
+    configValue: { enabled: true, volume: 100, soundPath: '', windowsNotification: true },
     /** Every config the switch asked the profile editor to persist. */
     configEdits: [],
     treeRoots,
@@ -67,6 +67,9 @@ function makeWorld() {
     },
     soundPath: {
       get: () => world.configValue.soundPath,
+    },
+    windowsNotification: {
+      get: () => world.configValue.windowsNotification,
     },
   }
   const configEditor = {
@@ -372,6 +375,7 @@ await check('the HTTP route reports completions and persists the switch', async 
   assert.equal(payload.rev, 1)
   assert.equal(payload.soundCount, 1)
   assert.equal(payload.volume, 100)
+  assert.equal(payload.windowsNotification, true)
   assert.equal(payload.events.length, 1)
   assert.equal(payload.events[0].sessionId, SESSION)
   assert.equal(payload.events[0].kind, 'ok')
@@ -399,7 +403,7 @@ await check('the HTTP route reports completions and persists the switch', async 
   assert.equal(JSON.parse(writeRes.body).enabled, false)
   assert.deepEqual(
     world.configEdits,
-    [{ enabled: false, volume: 100, soundPath: '' }],
+    [{ enabled: false, volume: 100, soundPath: '', windowsNotification: true }],
     'the switch must persist through the config editor',
   )
   assert.equal(world.configValue.enabled, false, 'the live Config reference must carry the new value')
@@ -523,6 +527,54 @@ await check('a missing custom file falls back to the system cue instead of going
   assert.equal(world.sounds.length, 1)
   assert.equal(soundName(world.sounds[0]), 'Asterisk')
   assert.equal(world.specs[0].env, undefined)
+})
+
+await check('the Windows notification route validates and persists the toggle', async () => {
+  const { world } = boot()
+  const handler = world.routes.get('/dsh-work-done-bell/windows-notification')
+  assert.equal(typeof handler, 'function')
+
+  const post = async (payload) => {
+    const res = { status: 0, body: '' }
+    res.writeHead = (status) => {
+      res.status = status
+    }
+    res.end = (body) => {
+      res.body = body
+    }
+    const req = {
+      method: 'POST',
+      url: '/dsh-work-done-bell/windows-notification',
+      on(name, fn) {
+        if (name === 'data') fn(Buffer.from(JSON.stringify(payload)))
+        if (name === 'end') fn()
+        return req
+      },
+      destroy() {},
+    }
+    await handler(req, res)
+    return { status: res.status, json: JSON.parse(res.body) }
+  }
+
+  assert.equal((await post({ on: 'yes' })).status, 400)
+  assert.equal((await post({})).status, 400)
+
+  const saved = await post({ on: false })
+  assert.equal(saved.status, 200)
+  assert.equal(saved.json.windowsNotification, false)
+  assert.equal(saved.json.persisted, true)
+  assert.equal(world.configValue.windowsNotification, false)
+  assert.equal(world.configEdits.at(-1).windowsNotification, false)
+
+  const stateRes = { status: 0, body: '' }
+  stateRes.writeHead = (status) => {
+    stateRes.status = status
+  }
+  stateRes.end = (body) => {
+    stateRes.body = body
+  }
+  world.routes.get('/dsh-work-done-bell/state')({ method: 'GET', url: '/dsh-work-done-bell/state' }, stateRes)
+  assert.equal(JSON.parse(stateRes.body).windowsNotification, false)
 })
 
 console.log('\n' + passed + ' checks passed')

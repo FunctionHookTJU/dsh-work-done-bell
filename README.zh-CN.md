@@ -3,11 +3,12 @@
 [English](README.md) | **简体中文**
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件：
-当一次会话**真正把所有活干完**时，播放一段**完成提示音**，并在**右下角弹出
-toast** 写明完成的工作区和会话。提示音默认是 Windows 系统 `Asterisk` 音效，
-也可以把 `soundPath` 指向自定义音频文件。右下角还有一个常驻开关可以同时关掉两者，
-这些偏好写进当前 profile 的 Cordis patch，所以重启后依然有效。这一版面向
-DSH 0.4.0-rc.1 及更新的 0.4.x 版本。
+当一次会话**真正把所有活干完**时，播放一段**完成提示音**，并弹出一条**完成通知**
+写明完成的工作区和会话。Windows 上这条通知是系统原生通知（可在设置里开关），其他
+系统仍是 DSH 内右下角 toast；点击任意一种通知都会打开对应会话。提示音默认是
+Windows 系统 `Asterisk` 音效，也可以把 `soundPath` 指向自定义音频文件。右下角
+还有一个常驻开关可以同时关掉两者，这些偏好写进当前 profile 的 Cordis patch，所以
+重启后依然有效。这一版面向 DSH 0.4.0-rc.1 及更新的 0.4.x 版本。
 
 ## 为什么 "idle" 不等于 "干完了"
 
@@ -83,9 +84,18 @@ toast。值落在当前 profile 的 `cordis.patch.yml`，所以重启后依然�
 `Asterisk` 音效；填入本地 `.mp3` 或 `.wav` 文件的绝对路径并保存即可使用自定义铃声
 （**用系统默认** 会清空它）。**完成提示音音量** 滑块写入 `volume`（0-100，默认
 100），只对自定义铃声生效；两个值都经 `configEditor` 持久化。`试听` 按当前值播放，
-不影响会话状态。`Config.enabled`、`Config.volume` 和 `Config.soundPath` 声明为
-`volatile()`，需要 `@deepseek-ai/schemastery` 3.18.4；在更老的解析器上这些字段照样
-能存、照样生效，只是要多付一次整行重挂的代价。
+不影响会话状态。
+
+完成通知还可以使用 Windows 系统原生通知。Windows 上由浏览器/Electron 的
+`Notification` API 弹出系统 toast，点击它会打开完成的那次会话。设置页的
+**Windows 系统通知** 复选框写入 `windowsNotification`（默认 `true`），下一次轮询
+生效。关闭该选项、使用其他系统，或没有通知权限时，都会退回 DSH 内右下角 toast。
+系统通知本身静音，所以配置的提示音仍是唯一的声音。
+
+`Config.enabled`、`Config.volume`、`Config.soundPath` 和
+`Config.windowsNotification` 声明为 `volatile()`，需要
+`@deepseek-ai/schemastery` 3.18.4；在更老的解析器上这些字段照样能存、照样生效，只是
+要多付一次整行重挂的代价。
 
 ## 自省（Introspection）
 
@@ -124,6 +134,9 @@ curl "http://127.0.0.1:3080/dsh-work-done-bell/state?verbose=1"
   在这样的宿主上，被约束在 `workspace-write` 的会话会保持静音；`?verbose=1` 会在
   `lastError` 里给出原因，在 `lastPolicy` 里给出解析出的模式。
 - Toast 需要页面开着；声音不需要。
+- **Windows 系统通知使用浏览器/Electron 的 `Notification` API。** DSH Desktop
+  的应用窗口会授予通知权限；在普通浏览器里需要为 DSH 来源允许通知，否则完成时会
+  退回 DSH 内 toast。非 Windows 客户端始终使用 DSH 内 toast。
 - 浏览器那一半每秒通过 `/dsh-work-done-bell/state` 轮询宿主。没有推送通道：包之间
   被认可的方向是 浏览器 -> 宿主。
 - Toast 显示工作区名称和会话标题；只有在这两个名称都取不到时，才退回显示短会话
@@ -149,7 +162,7 @@ npm run test:profile               # 按*已安装*的形态从 profile 里加�
 ```
 
 `integration.test.mjs` 是最要紧的一套：它用一个真实的 `@deepseek-ai/cordis` 应用加桩
-服务启动，断言 `apply` 跑起来了、`ctx.inject` 触发了、五个 HTTP 路由都注册了。这个
+服务启动，断言 `apply` 跑起来了、`ctx.inject` 触发了、六个 HTTP 路由都注册了。这个
 插件的早期版本在 apply 时读一次 `ctx.get('webServer')`，又不加保护地调用
 一个生命周期钩子；它看起来一切正常，生产里却什么都没注册 —— 因为宿主组合的一行
 是在*启动过程中*挂载的，那时候它的服务还不存在。

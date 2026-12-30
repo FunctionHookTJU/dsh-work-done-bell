@@ -29,6 +29,7 @@ window.__ModuleLoader__.load({
 		const ENABLED_URL = '/dsh-work-done-bell/enabled';
 		const VOLUME_URL = '/dsh-work-done-bell/volume';
 		const SOUND_URL = '/dsh-work-done-bell/sound';
+		const WINDOWS_NOTIFICATION_URL = '/dsh-work-done-bell/windows-notification';
 		const PREVIEW_URL = '/dsh-work-done-bell/preview';
 		const POLL_MS = 1000;
 		const TOAST_MS = 9000;
@@ -41,7 +42,10 @@ window.__ModuleLoader__.load({
 			'.dsh-wdb-toast{pointer-events:auto;min-width:200px;max-width:320px;padding:10px 12px;',
 			'border-radius:10px;border:1px solid var(--dsw-alias-border-l1);',
 			'background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-primary);',
-			'box-shadow:0 6px 24px rgba(0,0,0,.18);animation:dsh-wdb-in .18s ease-out}',
+			'box-shadow:0 6px 24px rgba(0,0,0,.18);animation:dsh-wdb-in .18s ease-out;',
+			'font:inherit;text-align:left;cursor:pointer}',
+			'.dsh-wdb-toast:hover{border-color:var(--dsw-alias-brand-primary)}',
+			'.dsh-wdb-toast:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}',
 			'.dsh-wdb-toast[data-kind="error"]{border-color:var(--dsw-alias-state-error-primary)}',
 			'.dsh-wdb-title{font-weight:600}',
 			'.dsh-wdb-sub{margin-top:2px;color:var(--dsw-alias-label-secondary);font-size:12px;overflow-wrap:anywhere;word-break:break-word}',
@@ -78,6 +82,11 @@ window.__ModuleLoader__.load({
 			'.dsh-wdb-settings-subhead{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-top:16px}',
 			'.dsh-wdb-sound-hint{margin-bottom:8px}',
 			'.dsh-wdb-preview{white-space:nowrap;flex:none}',
+			'.dsh-wdb-toggle{display:inline-flex;align-items:center;gap:6px;font-size:12px;',
+			'color:var(--dsw-alias-label-secondary);cursor:pointer;white-space:nowrap;flex:none}',
+			'.dsh-wdb-toggle input{accent-color:var(--dsw-alias-brand-primary);cursor:pointer;margin:0}',
+			'.dsh-wdb-toggle[data-disabled="true"]{opacity:.6;cursor:default}',
+			'.dsh-wdb-toggle[data-disabled="true"] input{cursor:default}',
 			'@keyframes dsh-wdb-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}',
 		].join('');
 
@@ -104,22 +113,152 @@ window.__ModuleLoader__.load({
 			return shortSession(toast.sessionId);
 		}
 
+		/** Set by `apply`; opens the finished session through the Workspace UI. */
+		let openSessionHandler = null;
+
+		/**
+		 * Ask the Workspace UI to reveal a session. Returns whether a handler was
+		 * available, so a click without one is simply a no-op.
+		 * @param {unknown} sessionId
+		 * @returns {boolean}
+		 */
+		function requestOpenSession(sessionId) {
+			if (openSessionHandler === null || typeof sessionId !== 'string' || sessionId === '') return false;
+			try {
+				openSessionHandler(sessionId);
+				return true;
+			} catch (error) {
+				console.error('[work-done-bell] openSession failed', error);
+				return false;
+			}
+		}
+
+		/** @returns {boolean} whether this browser/desktop client runs on Windows. */
+		function isWindowsClient() {
+			try {
+				const nav = typeof window !== 'undefined' && window !== null ? window.navigator : undefined;
+				if (nav === undefined || nav === null) return false;
+				const platform = typeof nav.platform === 'string' ? nav.platform : '';
+				const userAgent = typeof nav.userAgent === 'string' ? nav.userAgent : '';
+				return /^Win/i.test(platform) || /Windows/i.test(userAgent);
+			} catch {
+				return false;
+			}
+		}
+
+		/** @returns {boolean} whether the Web Notification API is present. */
+		function notificationAvailable() {
+			return typeof Notification !== 'undefined' && typeof Notification === 'function';
+		}
+
+		/**
+		 * Ask for the notification permission when a Windows client can show a
+		 * native notification. Never throws; resolves to the resulting permission.
+		 * @returns {Promise<string>}
+		 */
+		function requestNativePermission() {
+			if (!notificationAvailable() || typeof Notification.requestPermission !== 'function') {
+				return Promise.resolve('denied');
+			}
+			try {
+				const pending = Notification.requestPermission();
+				if (pending !== undefined && pending !== null && typeof pending.then === 'function') {
+					return pending.then(
+						(permission) => permission,
+						() => 'denied',
+					);
+				}
+				return Promise.resolve(Notification.permission);
+			} catch {
+				return Promise.resolve('denied');
+			}
+		}
+
+		/** @param {'ok' | 'error'} kind @returns {string} */
+		function toastTitle(kind) {
+			return kind === 'error' ? '这一轮以错误结束' : '工作完成';
+		}
+
 		/** The bottom-right stack: completion toasts plus the persistent switch. */
 		function WorkDoneBell() {
 			const [enabled, setEnabled] = React.useState(true);
 			const [toasts, setToasts] = React.useState([]);
 			const revRef = React.useRef(0);
+			const nativeRefs = React.useRef([]);
+
+			// Ask once on mount so a completion can show a native Windows toast
+			// without waiting for a permission prompt.
+			React.useEffect(() => {
+				if (isWindowsClient() && notificationAvailable() && Notification.permission === 'default') {
+					requestNativePermission();
+				}
+			}, []);
 
 			React.useEffect(() => {
 				let stopped = false;
+				const pushFallback = (fresh) => {
+					if (stopped) return;
+					setToasts((prev) => prev.concat(fresh).slice(-MAX_TOASTS));
+				};
+				const showNative = (fresh) => {
+					if (stopped) return;
+					for (const event of fresh) {
+						try {
+							const notification = new Notification(toastTitle(event.kind), {
+								body: toastContext(event),
+								silent: true,
+								tag: 'dsh-work-done-bell-' + event.rev,
+							});
+							nativeRefs.current.push(notification);
+							const cleanup = () => {
+								nativeRefs.current = nativeRefs.current.filter((item) => item !== notification);
+							};
+							notification.onclick = () => {
+								try {
+									if (typeof window !== 'undefined' && typeof window.focus === 'function') window.focus();
+								} catch {}
+								requestOpenSession(event.sessionId);
+								try {
+									notification.close();
+								} catch {}
+								cleanup();
+							};
+							notification.onclose = cleanup;
+							notification.onerror = cleanup;
+						} catch (error) {
+							pushFallback([event]);
+						}
+					}
+				};
+				const deliver = (fresh, allowNative) => {
+					if (fresh.length === 0) return;
+					const native = allowNative && isWindowsClient() && notificationAvailable();
+					if (!native) {
+						pushFallback(fresh);
+						return;
+					}
+					if (Notification.permission === 'granted') {
+						showNative(fresh);
+						return;
+					}
+					if (Notification.permission === 'default' && typeof Notification.requestPermission === 'function') {
+						requestNativePermission().then((permission) => {
+							if (permission === 'granted') showNative(fresh);
+							else pushFallback(fresh);
+						});
+						return;
+					}
+					pushFallback(fresh);
+				};
 				const tick = () => {
 					fetch(STATE_URL + '?since=' + revRef.current, { headers: { accept: 'application/json' } })
 						.then((res) => (res.ok ? res.json() : null))
 						.then((data) => {
 							if (stopped || data === null || data === undefined) return;
 							if (typeof data.rev === 'number') revRef.current = data.rev;
-							setEnabled(data.enabled !== false);
-							if (Array.isArray(data.events) && data.events.length > 0) {
+							const enabledNow = data.enabled !== false;
+							setEnabled(enabledNow);
+							if (enabledNow && Array.isArray(data.events) && data.events.length > 0) {
 								const fresh = data.events.map((event) => ({
 									rev: event.rev,
 									sessionId: String(event.sessionId),
@@ -127,7 +266,7 @@ window.__ModuleLoader__.load({
 									workspaceTitle: typeof event.workspaceTitle === 'string' ? event.workspaceTitle : '',
 									sessionTitle: typeof event.sessionTitle === 'string' ? event.sessionTitle : '',
 								}));
-								setToasts((prev) => prev.concat(fresh).slice(-MAX_TOASTS));
+								deliver(fresh, data.windowsNotification !== false);
 							}
 						})
 						.catch(() => {});
@@ -164,12 +303,22 @@ window.__ModuleLoader__.load({
 
 			const children = toasts.map((toast) =>
 				React.createElement(
-					'div',
-					{ key: 'toast-' + toast.rev, className: 'dsh-wdb-toast', 'data-kind': toast.kind },
+					'button',
+					{
+						key: 'toast-' + toast.rev,
+						type: 'button',
+						className: 'dsh-wdb-toast',
+						'data-kind': toast.kind,
+						title: '点击打开对应会话',
+						onClick: () => {
+							requestOpenSession(toast.sessionId);
+							setToasts((prev) => prev.filter((item) => item.rev !== toast.rev));
+						},
+					},
 					React.createElement(
 						'div',
 						{ className: 'dsh-wdb-title' },
-						toast.kind === 'error' ? '这一轮以错误结束' : '工作完成',
+						toastTitle(toast.kind),
 					),
 					React.createElement(
 						'div',
@@ -223,6 +372,8 @@ window.__ModuleLoader__.load({
 			const [message, setMessage] = React.useState('');
 			const [previewing, setPreviewing] = React.useState(false);
 			const [savingPath, setSavingPath] = React.useState(false);
+			const [windowsOn, setWindowsOn] = React.useState(true);
+			const [windowsBusy, setWindowsBusy] = React.useState(false);
 			const savedRef = React.useRef(100);
 			const savedPathRef = React.useRef('');
 			const seqRef = React.useRef(0);
@@ -239,10 +390,13 @@ window.__ModuleLoader__.load({
 							data && typeof data.soundPath === 'string' && data.soundPath.trim() !== ''
 								? data.soundPath
 								: '';
+						const currentWindows =
+							data && typeof data.windowsNotification === 'boolean' ? data.windowsNotification : true;
 						savedRef.current = current;
 						savedPathRef.current = currentPath;
 						setVolume(current);
 						setSoundPath(currentPath);
+						setWindowsOn(currentWindows);
 						setReady(true);
 					})
 					.catch(() => {
@@ -333,6 +487,50 @@ window.__ModuleLoader__.load({
 				saveSoundPath('');
 			};
 
+			const toggleWindowsNotification = () => {
+				if (!ready || windowsBusy) return;
+				const next = !windowsOn;
+				setWindowsOn(next);
+				setWindowsBusy(true);
+				setStatus('saving');
+				setMessage('');
+				fetch(WINDOWS_NOTIFICATION_URL, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ on: next }),
+				})
+					.then((res) => readJson(res).then((data) => ({ ok: res.ok, data })))
+					.then((result) => {
+						if (!mountedRef.current) return;
+						if (
+							result.ok &&
+							result.data &&
+							typeof result.data.windowsNotification === 'boolean'
+						) {
+							setWindowsOn(result.data.windowsNotification);
+							setStatus('saved');
+							setMessage('');
+							if (result.data.windowsNotification && isWindowsClient()) requestNativePermission();
+						} else {
+							setWindowsOn(!next);
+							setStatus('error');
+							setMessage(
+								result.data && typeof result.data.error === 'string' ? result.data.error : '',
+							);
+						}
+					})
+					.catch(() => {
+						if (mountedRef.current) {
+							setWindowsOn(!next);
+							setStatus('error');
+							setMessage('');
+						}
+					})
+					.finally(() => {
+						if (mountedRef.current) setWindowsBusy(false);
+					});
+			};
+
 			const preview = () => {
 				const value = soundPath.trim();
 				const custom = value !== '';
@@ -366,6 +564,7 @@ window.__ModuleLoader__.load({
 
 			const custom = soundPath.trim() !== '';
 			const dirty = soundPath.trim() !== savedPathRef.current;
+			const windowsClient = isWindowsClient();
 			const statusText =
 				status === 'saving'
 					? '保存中…'
@@ -440,6 +639,38 @@ window.__ModuleLoader__.load({
 				React.createElement(
 					'div',
 					{ className: 'dsh-wdb-settings-subhead' },
+					React.createElement(
+						'div',
+						null,
+						React.createElement('div', { className: 'dsh-wdb-settings-title' }, 'Windows 系统通知'),
+						React.createElement(
+							'div',
+							{ className: 'dsh-wdb-settings-desc' },
+							windowsClient
+								? '在 Windows 上完成任务时弹出系统通知；关闭后改用 DSH 内右下角提示。点击通知可打开对应会话。'
+								: '仅 Windows 可用；当前系统继续使用 DSH 内右下角提示。',
+						),
+					),
+					React.createElement(
+						'label',
+						{ className: 'dsh-wdb-toggle', 'data-disabled': windowsClient ? 'false' : 'true' },
+						React.createElement('input', {
+							type: 'checkbox',
+							checked: windowsOn && windowsClient,
+							disabled: !ready || windowsBusy || !windowsClient,
+							'aria-label': '启用 Windows 系统通知',
+							onChange: toggleWindowsNotification,
+						}),
+						React.createElement(
+							'span',
+							null,
+							windowsClient ? (windowsOn ? '已开启' : '已关闭') : '仅 Windows 可用',
+						),
+					),
+				),
+				React.createElement(
+					'div',
+					{ className: 'dsh-wdb-settings-subhead' },
 					React.createElement('div', { className: 'dsh-wdb-settings-title' }, '完成提示音音量'),
 					React.createElement('span', { className: 'dsh-wdb-settings-value' }, volume + '%'),
 				),
@@ -492,10 +723,22 @@ window.__ModuleLoader__.load({
 			return React.createElement(VolumeControl);
 		}
 
-		const inject = ['slots'];
+		const inject = ['slots', 'uiWorkspace'];
 
 		/** @param {import('@deepseek-ai/cordis').Context} ctx - the plugin's own context. */
 		function apply(ctx) {
+			openSessionHandler = null;
+			try {
+				const uiWorkspace = ctx.uiWorkspace;
+				if (uiWorkspace !== undefined && uiWorkspace !== null && typeof uiWorkspace.openSession === 'function') {
+					openSessionHandler = (sessionId) => {
+						uiWorkspace.openSession(sessionId);
+					};
+				}
+			} catch (error) {
+				console.error('[work-done-bell] uiWorkspace lookup failed', error);
+			}
+
 			// A failure in this half must cost a toast, never the page: a client
 			// module that throws while applying takes the boot graph down with it.
 			try {

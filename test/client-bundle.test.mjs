@@ -37,6 +37,10 @@ const check = (label, fn) => {
 /** The loader envelope: record what a bundle registers instead of executing it. */
 const registered = new Map()
 const fakeWindow = {
+  navigator: {
+    platform: 'Win32',
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+  },
   __ModuleLoader__: {
     load(record) {
       registered.set(record.id, record.factory)
@@ -104,7 +108,7 @@ check('the factory requires only react and exports apply/inject', () => {
   })
   assert.deepEqual(required, ['react'], 'react must be the only runtime import')
   assert.equal(typeof exports_.apply, 'function')
-  assert.deepEqual(exports_.inject, ['slots'])
+  assert.deepEqual(exports_.inject, ['slots', 'uiWorkspace'])
 })
 
 const exports_ = factory(() => fakeReact)
@@ -207,6 +211,46 @@ check('a completion toast shows the workspace and session names, falling back to
   }
 })
 
+check('clicking an in-page toast opens its session and dismisses the toast', () => {
+  const opened = []
+  const captured = []
+  const ctx = {
+    effect: () => () => {},
+    uiWorkspace: { openSession: (sessionId) => opened.push(sessionId) },
+    slots: {
+      inject: (_key, callback) => callback(),
+      register: (_options, component) => {
+        captured.push(component)
+        return () => {}
+      },
+    },
+  }
+  exports_.apply(ctx)
+  const overlay = captured[0]
+
+  try {
+    stateOverrides.push(true, [
+      {
+        rev: 3,
+        sessionId: 'session-click-123456',
+        kind: 'ok',
+        workspaceTitle: 'dsh-work-done-bell',
+        sessionTitle: '点击打开会话',
+      },
+    ])
+    const tree = overlay({})
+    const toast = findByClass(tree, 'dsh-wdb-toast')
+    assert.ok(toast, 'the in-page toast must render as a clickable element')
+    assert.equal(toast.type, 'button')
+    assert.equal(typeof toast.props.onClick, 'function')
+    assert.equal(toast.props.title, '点击打开对应会话')
+    toast.props.onClick()
+    assert.deepEqual(opened, ['session-click-123456'], 'the click must open that session')
+  } finally {
+    stateOverrides.length = 0
+  }
+})
+
 check('the settings entry renders the volume control only for this bundle', () => {
   const captured = []
   const ctx = {
@@ -234,8 +278,37 @@ check('the settings entry renders the volume control only for this bundle', () =
   assert.ok(text.includes('完成提示音音量'), 'the volume control must render its title, got: ' + text)
   assert.ok(text.includes('系统默认音效'), 'the default badge must name the system cue, got: ' + text)
   assert.ok(text.includes('.mp3 / .wav'), 'the custom path field must explain accepted files, got: ' + text)
+  assert.ok(text.includes('Windows 系统通知'), 'the settings must offer the Windows notification toggle, got: ' + text)
+  assert.ok(text.includes('已开启'), 'the Windows notification toggle must default on, got: ' + text)
   assert.ok(text.includes('试听'), 'the volume control must offer a preview button, got: ' + text)
   assert.ok(text.includes('100%'), 'the slider must show its current value, got: ' + text)
+})
+
+check('the Windows notification toggle reports unavailable on another platform', () => {
+  const originalNavigator = fakeWindow.navigator
+  const captured = []
+  const ctx = {
+    effect: () => () => {},
+    slots: {
+      inject: (_key, callback) => callback(),
+      register: (options, component) => {
+        captured.push({ options, component })
+        return () => {}
+      },
+    },
+  }
+  exports_.apply(ctx)
+  const entry = captured.find((item) => item.options.name === 'plugins.bundle.settings')
+  try {
+    fakeWindow.navigator = { platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X)' }
+    const tree = entry.component({ subject: { kind: 'bundle', pkg: { name: 'dsh-work-done-bell' } } })
+    const controlTree = typeof tree.type === 'function' ? tree.type(tree.props) : tree
+    const text = textOf(controlTree)
+    assert.ok(text.includes('仅 Windows 可用'), 'a non-Windows client must keep the in-page toast, got: ' + text)
+    assert.ok(text.includes('当前系统继续使用 DSH 内右下角提示'), 'the fallback must be explained, got: ' + text)
+  } finally {
+    fakeWindow.navigator = originalNavigator
+  }
 })
 
 check('the settings control shows a custom cue and enables its volume when a path is set', () => {

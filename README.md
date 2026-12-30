@@ -4,11 +4,14 @@
 
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin that
 plays a **completion chime** when a session has *actually finished*, and shows a
-**bottom-right toast** naming the workspace and session that finished. The
-chime is the Windows system `Asterisk` sound by default, or a custom audio file
-configured with `soundPath`. A persistent bottom-right switch turns both off,
-and those preferences are stored in the active profile's Cordis patch, so they
-survive a restart. This release targets DSH 0.4.0-rc.1 and newer 0.4.x releases.
+**completion notification** naming the workspace and session that finished. On
+Windows the notification is a native system toast (switchable in Settings);
+elsewhere it is the in-page bottom-right toast. Clicking either opens that
+session. The chime is the Windows system `Asterisk` sound by default, or a
+custom audio file configured with `soundPath`. A persistent bottom-right switch
+turns both off, and those preferences are stored in the active profile's Cordis
+patch, so they survive a restart. This release targets DSH 0.4.0-rc.1 and newer
+0.4.x releases.
 
 ## Why "idle" is not "done"
 
@@ -96,9 +99,19 @@ absolute path to a local `.mp3` or `.wav` file and save to use a custom cue
 (**用系统默认** clears it). The **完成提示音音量** slider writes `volume` (0-100,
 default 100) and applies to a custom cue only; both values persist through
 `configEditor`. `试听` plays the current value without touching session state.
-`Config.enabled`, `Config.volume` and `Config.soundPath` are declared
-`volatile()`, which needs `@deepseek-ai/schemastery` 3.18.4; on an older parser
-the fields still persist and work, they just cost one remount of the row.
+
+Completions can also use a native Windows notification. On Windows the
+`Notification` API (Electron in DSH Desktop, or the browser on DSH Web) shows
+the system toast; clicking it opens the finished session. The **Windows 系统通知**
+checkbox on the Settings page writes `windowsNotification` (default `true`) and
+takes effect on the next poll. Turning it off, using another platform, or
+lacking notification permission falls back to the in-page bottom-right toast.
+The native toast is silent, so the configured chime remains the only sound.
+
+`Config.enabled`, `Config.volume`, `Config.soundPath` and
+`Config.windowsNotification` are declared `volatile()`, which needs
+`@deepseek-ai/schemastery` 3.18.4; on an older parser the fields still persist
+and work, they just cost one remount of the row.
 
 ## Introspection
 
@@ -145,6 +158,10 @@ browser half needs.
   `workspace-write` stays silent; `?verbose=1` reports the reason in
   `lastError` and the resolved mode in `lastPolicy`.
 - The toast requires an open page; the sound does not.
+- **Windows system notifications use the browser/Electron `Notification` API.**
+  DSH Desktop's application window grants notification permission; in a regular
+  browser, allow notifications for the DSH origin or the completion falls back
+  to the in-page toast. Non-Windows clients always use the in-page toast.
 - The browser half polls the host every second over
   `/dsh-work-done-bell/state`. There is no push channel: the sanctioned
   direction of package communication is browser -> host.
@@ -172,7 +189,7 @@ npm run test:profile               # load the plugin as INSTALLED, from its prof
 
 `integration.test.mjs` is the one that matters most: it boots a real
 `@deepseek-ai/cordis` application with stub services and asserts that `apply`
-runs, that `ctx.inject` fires, and that all five HTTP routes register. An earlier
+runs, that `ctx.inject` fires, and that all six HTTP routes register. An earlier
 version of this plugin read `ctx.get('webServer')` once at apply time and
 called a lifecycle hook unguarded; it looked healthy while registering
 nothing in production, because a host-composition row mounts *during boot*,
