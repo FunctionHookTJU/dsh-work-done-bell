@@ -3,11 +3,12 @@
 **English** | [简体中文](README.zh-CN.md)
 
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin that
-plays a **bundled completion chime** when a session has *actually finished*, and
-shows a **bottom-right toast** naming the session that finished. A persistent
-bottom-right switch turns both off, and that preference is stored in the active
-profile's Cordis patch, so it survives a restart. This release targets
-DSH 0.4.0-rc.1 and newer 0.4.x releases.
+plays a **completion chime** when a session has *actually finished*, and shows a
+**bottom-right toast** naming the workspace and session that finished. The
+chime is the Windows system `Asterisk` sound by default, or a custom audio file
+configured with `soundPath`. A persistent bottom-right switch turns both off,
+and those preferences are stored in the active profile's Cordis patch, so they
+survive a restart. This release targets DSH 0.4.0-rc.1 and newer 0.4.x releases.
 
 ## Why "idle" is not "done"
 
@@ -31,45 +32,42 @@ The reason comes from the durable session log (`turn/end`), not from a guess:
 
 | `turn/end` reason | Sound | Toast |
 | --- | --- | --- |
-| `completed` | `assets/complete.mp3` (bundled cue) | yes |
-| `blocked` (a plugin rejected the step) | `assets/complete.mp3` | yes |
-| `max-tokens` (output ceiling hit) | `assets/complete.mp3` | yes |
+| `completed` | `Asterisk` (default system cue) or `soundPath` file | yes |
+| `blocked` (a plugin rejected the step) | `Asterisk` or `soundPath` file | yes |
+| `max-tokens` (output ceiling hit) | `Asterisk` or `soundPath` file | yes |
 | `error` | `Hand` (critical stop) | yes |
 | `aborted` — including your own Esc/Stop | silent | no |
 | `interrupted` (crash-orphaned turn) | silent | no |
 
-Normal completion plays `assets/complete.mp3`.
+By default a normal completion plays the system `Asterisk` sound. Set
+`Config.soundPath` to an absolute path of a local `.mp3` or `.wav` file to use
+your own cue instead; an empty value (the default) keeps the system sound. A
+missing or unsupported file falls back to the system cue and the reason is
+reported in `lastError`. The volume slider applies to a custom file only; the
+system cue follows the system volume. An errored turn always uses `Hand`.
 
 Simultaneous completions within 2.5 s collapse into one sound, so five sessions
 finishing together do not stack five players.
 
 ## Install
 
-Clone the repository, then install it from the directory you cloned into:
+Install the published package, then restart DSH:
+
+```sh
+dsh plugin --profile desktop add dsh-work-done-bell
+```
+
+`dsh plugin add` reconciles the profile's `dsh.profile.bundles` list itself when
+the package declares `dsh.bundle`; nothing else in the composition needs
+editing. To install from a source checkout instead, clone the repository and
+pass a `file:` path:
 
 ```sh
 git clone https://github.com/FunctionHookTJU/dsh-work-done-bell
-dsh plugin --profile web add file:/absolute/path/to/dsh-work-done-bell
+dsh plugin --profile desktop add file:/absolute/path/to/dsh-work-done-bell
 ```
 
-then add the package name to the profile's bundle list, in
-`<DSH_HOME>/profiles/web/package.json`:
-
-```json
-{
-  "dsh": {
-    "profile": {
-      "bundles": ["@deepseek-ai/dsh-base", "...", "dsh-work-done-bell"]
-    }
-  }
-}
-```
-
-(`dsh plugin add` reconciles that list itself when the installed package
-declares `dsh.bundle`. Restart DSH afterwards; nothing else in the composition
-needs editing.)
-
-> **Use `file:`, not `link:`.** The plugin resolves
+> **Use `file:` or npm, not `link:`.** The plugin resolves
 > `@deepseek-ai/schemastery` by walking up from its own directory into the
 > profile's `node_modules`. A `link:` install keeps the real path outside the
 > profile and the import fails at load.
@@ -77,30 +75,30 @@ needs editing.)
 ## Uninstall
 
 ```sh
-dsh plugin --profile web remove dsh-work-done-bell
+dsh plugin --profile desktop remove dsh-work-done-bell
 ```
 
 Remove it from `dsh.profile.bundles` (which `dsh plugin remove` also reconciles),
 then restart. The `work-done-bell` row left in the profile's `cordis.patch.yml` is
 inert once the plugin is gone and can be deleted by hand.
 
-## The switch and volume
+## The switch and sound
 
 Bottom-right, always visible: *完成提示已开 / 完成提示已关*. It writes the
 `enabled` field of this row's own `Config` through `configEditor`, and both halves
 read it — the host half stops the sound, the browser half stops the toast. The
 value lands in the active profile's `cordis.patch.yml`, so it survives a restart.
 
-On the `dsh-work-done-bell` **Plugins** page, under **Settings**, a
-**完成提示音音量** slider and a **试听** button adjust the cue. The slider writes
-`volume` (0-100, default 100) into the same `Config` through `configEditor`; the
-change applies immediately and persists across restarts. `试听` plays the cue at
-the current slider value without touching session state. Error turns still use
-the system `Hand` sound.
-
-`Config.enabled` and `Config.volume` are declared `volatile()`, which needs
-`@deepseek-ai/schemastery` 3.18.4; on an older parser the switch still persists
-and still works, it just costs one remount of the row.
+On the `dsh-work-done-bell` **Plugins** page, under **Settings**, the
+**完成提示音** field sets the cue and the **试听** button auditions it. Leave the
+field empty and save to use the Windows system `Asterisk` sound; enter an
+absolute path to a local `.mp3` or `.wav` file and save to use a custom cue
+(**用系统默认** clears it). The **完成提示音音量** slider writes `volume` (0-100,
+default 100) and applies to a custom cue only; both values persist through
+`configEditor`. `试听` plays the current value without touching session state.
+`Config.enabled`, `Config.volume` and `Config.soundPath` are declared
+`volatile()`, which needs `@deepseek-ai/schemastery` 3.18.4; on an older parser
+the fields still persist and work, they just cost one remount of the row.
 
 ## Introspection
 
@@ -127,12 +125,14 @@ browser half needs.
   `jobs.events.subscribe()`, and replaced `shell.run()` with `shell.execute()`.
   Those are the surfaces this release uses; on an older DSH it is refused by
   `engines.dsh` instead of failing at runtime.
-- **Windows only** for the sound: normal completion is played with
-  `mciSendString` and the `mpegvideo` device via the composed `shell` service,
-  which is what lets every chime carry its own volume. An errored turn still
-  uses `[System.Media.SystemSounds]::Hand`. On other platforms the plugin loads
-  and toasts, but stays silent. Porting it means changing the command in
-  `play()` to `afplay` / `paplay`.
+- **Windows only** for the sound: the default completion cue plays
+  `[System.Media.SystemSounds]::Asterisk` and an errored turn plays
+  `[System.Media.SystemSounds]::Hand`, both through the composed `shell`
+  service. A custom cue is played with `mciSendString` through the
+  `mpegvideo` device for `.mp3` and `.wav`, which is what lets each custom cue
+  carry its own volume. On other platforms the plugin loads and toasts, but
+  stays silent. Porting it means changing the command in `play()` to `afplay` /
+  `paplay`.
 - **The sound command carries a resolved sandbox policy.** A confining shell
   service refuses a command that arrives without one, and the deployment
   default may be a mode the host cannot enforce at all — on the machine this
@@ -172,7 +172,7 @@ npm run test:profile               # load the plugin as INSTALLED, from its prof
 
 `integration.test.mjs` is the one that matters most: it boots a real
 `@deepseek-ai/cordis` application with stub services and asserts that `apply`
-runs, that `ctx.inject` fires, and that both HTTP routes register. An earlier
+runs, that `ctx.inject` fires, and that all five HTTP routes register. An earlier
 version of this plugin read `ctx.get('webServer')` once at apply time and
 called a lifecycle hook unguarded; it looked healthy while registering
 nothing in production, because a host-composition row mounts *during boot*,
@@ -205,7 +205,7 @@ section the other lacks.
 
 ```
 lib/index.js      host half  — quiescence state machine, sound, HTTP route
-client/client.js  client half — shell.overlay toast stack and switch
+client/client.js  client half — shell.overlay toast stack, switch and settings
 cordis.patch.yml  the composition row this package contributes
 test/             decision table, real-cordis integration, client + readme contracts
 ```

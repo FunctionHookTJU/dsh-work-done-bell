@@ -28,6 +28,7 @@ window.__ModuleLoader__.load({
 		const STATE_URL = '/dsh-work-done-bell/state';
 		const ENABLED_URL = '/dsh-work-done-bell/enabled';
 		const VOLUME_URL = '/dsh-work-done-bell/volume';
+		const SOUND_URL = '/dsh-work-done-bell/sound';
 		const PREVIEW_URL = '/dsh-work-done-bell/preview';
 		const POLL_MS = 1000;
 		const TOAST_MS = 9000;
@@ -67,6 +68,16 @@ window.__ModuleLoader__.load({
 			'.dsh-wdb-preview:disabled{opacity:.5;cursor:default}',
 			'.dsh-wdb-settings-status{font-size:12px;color:var(--dsw-alias-label-secondary)}',
 			'.dsh-wdb-settings-status[data-state="error"]{color:var(--dsw-alias-state-error-primary)}',
+			'.dsh-wdb-sound-row{display:flex;align-items:center;gap:8px;margin-top:10px}',
+			'.dsh-wdb-sound-path{flex:1;min-width:0;height:30px;padding:0 10px;border-radius:8px;',
+			'border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);',
+			'color:var(--dsw-alias-label-primary);font:inherit;font-size:12px}',
+			'.dsh-wdb-sound-path:focus{outline:none;border-color:var(--dsw-alias-brand-primary)}',
+			'.dsh-wdb-sound-path:disabled{opacity:.5}',
+			'.dsh-wdb-sound-path::placeholder{color:var(--dsw-alias-label-secondary)}',
+			'.dsh-wdb-settings-subhead{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-top:16px}',
+			'.dsh-wdb-sound-hint{margin-bottom:8px}',
+			'.dsh-wdb-preview{white-space:nowrap;flex:none}',
 			'@keyframes dsh-wdb-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}',
 		].join('');
 
@@ -194,25 +205,44 @@ window.__ModuleLoader__.load({
 			return Math.max(0, Math.min(100, Math.round(number)));
 		}
 
-		/** Settings-page control for the completion cue volume. */
+		/** Read a JSON response body, tolerating a non-JSON error page. */
+		function readJson(res) {
+			return res.json().catch(() => null);
+		}
+
+		/**
+		 * Settings-page control for the completion cue: the sound source (system
+		 * bark by default, or a custom local audio file) and the custom-file
+		 * volume.
+		 */
 		function VolumeControl() {
 			const [volume, setVolume] = React.useState(100);
+			const [soundPath, setSoundPath] = React.useState('');
 			const [ready, setReady] = React.useState(false);
 			const [status, setStatus] = React.useState('');
+			const [message, setMessage] = React.useState('');
 			const [previewing, setPreviewing] = React.useState(false);
+			const [savingPath, setSavingPath] = React.useState(false);
 			const savedRef = React.useRef(100);
+			const savedPathRef = React.useRef('');
 			const seqRef = React.useRef(0);
 			const mountedRef = React.useRef(true);
 
 			React.useEffect(() => {
 				mountedRef.current = true;
 				fetch(STATE_URL, { headers: { accept: 'application/json' } })
-					.then((res) => (res.ok ? res.json() : null))
+					.then((res) => (res.ok ? readJson(res) : null))
 					.then((data) => {
 						if (!mountedRef.current) return;
 						const current = clampPercent(data && typeof data.volume === 'number' ? data.volume : 100);
+						const currentPath =
+							data && typeof data.soundPath === 'string' && data.soundPath.trim() !== ''
+								? data.soundPath
+								: '';
 						savedRef.current = current;
+						savedPathRef.current = currentPath;
 						setVolume(current);
+						setSoundPath(currentPath);
 						setReady(true);
 					})
 					.catch(() => {
@@ -229,13 +259,14 @@ window.__ModuleLoader__.load({
 				if (!ready || volume === savedRef.current) return undefined;
 				const seq = ++seqRef.current;
 				setStatus('saving');
+				setMessage('');
 				const timer = setTimeout(() => {
 					fetch(VOLUME_URL, {
 						method: 'POST',
 						headers: { 'content-type': 'application/json' },
 						body: JSON.stringify({ volume }),
 					})
-						.then((res) => (res.ok ? res.json() : null))
+						.then((res) => (res.ok ? readJson(res) : null))
 						.then((data) => {
 							if (!mountedRef.current || seq !== seqRef.current) return;
 							if (data !== null && data !== undefined && typeof data.volume === 'number') {
@@ -244,61 +275,180 @@ window.__ModuleLoader__.load({
 								setStatus('saved');
 							} else {
 								setStatus('error');
+								setMessage('');
 							}
 						})
 						.catch(() => {
-							if (mountedRef.current && seq === seqRef.current) setStatus('error');
+							if (mountedRef.current && seq === seqRef.current) {
+								setStatus('error');
+								setMessage('');
+							}
 						});
 				}, 300);
 				return () => clearTimeout(timer);
 			}, [volume, ready]);
 
+			const saveSoundPath = (nextPath) => {
+				if (!ready || savingPath) return;
+				const value = typeof nextPath === 'string' ? nextPath.trim() : soundPath.trim();
+				if (value === savedPathRef.current) {
+					setSoundPath(value);
+					return;
+				}
+				setSavingPath(true);
+				setStatus('saving');
+				setMessage('');
+				fetch(SOUND_URL, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ soundPath: value }),
+				})
+					.then((res) => readJson(res).then((data) => ({ ok: res.ok, data })))
+					.then((result) => {
+						if (!mountedRef.current) return;
+						if (result.ok && result.data && typeof result.data.soundPath === 'string') {
+							savedPathRef.current = result.data.soundPath;
+							setSoundPath(result.data.soundPath);
+							setStatus('saved');
+							setMessage('');
+						} else {
+							setStatus('error');
+							setMessage(
+								result.data && typeof result.data.error === 'string' ? result.data.error : '',
+							);
+						}
+					})
+					.catch(() => {
+						if (mountedRef.current) {
+							setStatus('error');
+							setMessage('');
+						}
+					})
+					.finally(() => {
+						if (mountedRef.current) setSavingPath(false);
+					});
+			};
+
+			const useSystemSound = () => {
+				saveSoundPath('');
+			};
+
 			const preview = () => {
-				if (!ready || previewing || volume <= 0) return;
+				const value = soundPath.trim();
+				const custom = value !== '';
+				if (!ready || previewing || (custom && volume <= 0)) return;
 				setPreviewing(true);
 				fetch(PREVIEW_URL, {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({ volume }),
+					body: JSON.stringify({ volume, soundPath: value }),
 				})
-					.then((res) => (res.ok ? res.json() : null))
-					.then((data) => {
-						if (mountedRef.current && (data === null || data === undefined || data.ok !== true)) setStatus('error');
+					.then((res) => readJson(res).then((data) => ({ ok: res.ok, data })))
+					.then((result) => {
+						if (!mountedRef.current) return;
+						if (!result.ok || !result.data || result.data.ok !== true) {
+							setStatus('error');
+							setMessage(
+								result.data && typeof result.data.error === 'string' ? result.data.error : '',
+							);
+						}
 					})
 					.catch(() => {
-						if (mountedRef.current) setStatus('error');
+						if (mountedRef.current) {
+							setStatus('error');
+							setMessage('');
+						}
 					})
 					.finally(() => {
 						if (mountedRef.current) setPreviewing(false);
 					});
 			};
 
+			const custom = soundPath.trim() !== '';
+			const dirty = soundPath.trim() !== savedPathRef.current;
 			const statusText =
 				status === 'saving'
 					? '保存中…'
 					: status === 'saved'
 						? '已保存'
 						: status === 'error'
-							? '操作失败，请重试'
+							? message || '操作失败，请重试'
 							: '';
 
 			return React.createElement(
 				'section',
-				{ className: 'dsh-wdb-settings', 'aria-label': '完成提示音音量' },
+				{ className: 'dsh-wdb-settings', 'aria-label': '完成提示音设置' },
 				React.createElement(
 					'div',
 					{ className: 'dsh-wdb-settings-head' },
 					React.createElement(
 						'div',
 						null,
-						React.createElement('div', { className: 'dsh-wdb-settings-title' }, '完成提示音音量'),
+						React.createElement('div', { className: 'dsh-wdb-settings-title' }, '完成提示音'),
 						React.createElement(
 							'div',
 							{ className: 'dsh-wdb-settings-desc' },
-							'任务完成后播放的提示音音量，调整后自动保存。',
+							'默认播放 Windows 系统提示音（Asterisk）。填入本机 .mp3 / .wav 文件的绝对路径即可换成自定义铃声。',
 						),
 					),
+					React.createElement(
+						'span',
+						{ className: 'dsh-wdb-settings-value' },
+						custom ? '自定义铃声' : '系统默认音效',
+					),
+				),
+				React.createElement(
+					'div',
+					{ className: 'dsh-wdb-sound-row' },
+					React.createElement('input', {
+						type: 'text',
+						className: 'dsh-wdb-sound-path',
+						value: soundPath,
+						placeholder: '留空使用系统默认音效，例如 C:\\Music\\done.mp3',
+						spellCheck: false,
+						disabled: !ready || savingPath,
+						'aria-label': '自定义铃声文件路径',
+						onChange: (event) => setSoundPath(event.target.value),
+						onKeyDown: (event) => {
+							if (event.key === 'Enter') {
+								event.preventDefault();
+								saveSoundPath();
+							}
+						},
+					}),
+					React.createElement(
+						'button',
+						{
+							type: 'button',
+							className: 'dsh-wdb-preview',
+							disabled: !ready || savingPath || !dirty,
+							onClick: () => saveSoundPath(),
+						},
+						savingPath ? '保存中…' : '保存',
+					),
+					React.createElement(
+						'button',
+						{
+							type: 'button',
+							className: 'dsh-wdb-preview',
+							disabled: !ready || savingPath || savedPathRef.current === '',
+							onClick: useSystemSound,
+						},
+						'用系统默认',
+					),
+				),
+				React.createElement(
+					'div',
+					{ className: 'dsh-wdb-settings-subhead' },
+					React.createElement('div', { className: 'dsh-wdb-settings-title' }, '完成提示音音量'),
 					React.createElement('span', { className: 'dsh-wdb-settings-value' }, volume + '%'),
+				),
+				React.createElement(
+					'div',
+					{ className: 'dsh-wdb-settings-desc dsh-wdb-sound-hint' },
+					custom
+						? '仅对自定义铃声生效；系统音效由系统音量控制。'
+						: '当前使用系统音效，音量由系统音量控制；换成自定义铃声后可单独调节。',
 				),
 				React.createElement('input', {
 					type: 'range',
@@ -307,7 +457,7 @@ window.__ModuleLoader__.load({
 					max: 100,
 					step: 1,
 					value: volume,
-					disabled: !ready,
+					disabled: !ready || !custom,
 					'aria-label': '完成提示音音量',
 					onChange: (event) => setVolume(clampPercent(event.target.value)),
 				}),
@@ -319,7 +469,7 @@ window.__ModuleLoader__.load({
 						{
 							type: 'button',
 							className: 'dsh-wdb-preview',
-							disabled: !ready || previewing || volume <= 0,
+							disabled: !ready || previewing || (custom && volume <= 0),
 							onClick: preview,
 						},
 						previewing ? '试听中…' : '试听',

@@ -3,9 +3,10 @@
 [English](README.md) | **简体中文**
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件：
-当一次会话**真正把所有活干完**时，播放一段 **随包附带的完成提示音**，并在**右下角
-弹出 toast** 写明是哪次会话完成了。右下角还有一个常驻开关可以同时关掉两者，这个
-偏好写进当前 profile 的 Cordis patch，所以重启后依然有效。这一版面向
+当一次会话**真正把所有活干完**时，播放一段**完成提示音**，并在**右下角弹出
+toast** 写明完成的工作区和会话。提示音默认是 Windows 系统 `Asterisk` 音效，
+也可以把 `soundPath` 指向自定义音频文件。右下角还有一个常驻开关可以同时关掉两者，
+这些偏好写进当前 profile 的 Cordis patch，所以重启后依然有效。这一版面向
 DSH 0.4.0-rc.1 及更新的 0.4.x 版本。
 
 ## 为什么 "idle" 不等于 "干完了"
@@ -26,70 +27,65 @@ DSH 0.4.0-rc.1 及更新的 0.4.x 版本。
 
 | `turn/end` 原因 | 声音 | Toast |
 | --- | --- | --- |
-| `completed` | `assets/complete.mp3`（随包提示音） | 有 |
-| `blocked`（某个插件驳回了这一步） | `assets/complete.mp3` | 有 |
-| `max-tokens`（撞到输出上限） | `assets/complete.mp3` | 有 |
+| `completed` | `Asterisk`（默认系统音效）或 `soundPath` 文件 | 有 |
+| `blocked`（某个插件驳回了这一步） | `Asterisk` 或 `soundPath` 文件 | 有 |
+| `max-tokens`（撞到输出上限） | `Asterisk` 或 `soundPath` 文件 | 有 |
 | `error` | `Hand`（严重错误音） | 有 |
 | `aborted` —— 包括你自己按的 Esc/停止 | 静音 | 无 |
 | `interrupted`（崩溃后遗留的孤儿轮次） | 静音 | 无 |
 
-正常完成时播放 `assets/complete.mp3`。
+默认情况下正常完成会播放系统 `Asterisk` 音效。把 `Config.soundPath` 设为本地
+`.mp3` 或 `.wav` 文件的绝对路径即可换成自定义铃声；留空（默认值）仍使用系统音效。
+文件不存在或格式不支持时会退回系统音效，原因记录在 `lastError` 里。音量滑块只对
+自定义铃声生效；系统音效跟随系统音量。出错轮次始终使用 `Hand`。
 
 2.5 秒内同时完成的会话会合并成一声，所以五个会话一起结束不会叠出五个播放器。
 
 ## 安装
 
-先克隆仓库，再从克隆下来的目录安装：
+安装已发布的包，然后重启 DSH：
+
+```sh
+dsh plugin --profile desktop add dsh-work-done-bell
+```
+
+包的清单声明了 `dsh.bundle` 时，`dsh plugin add` 会自己把 profile 的
+`dsh.profile.bundles` 列表对上，组合里其它地方不用改。如果要从源码检出安装，
+先克隆仓库，再传一个 `file:` 路径：
 
 ```sh
 git clone https://github.com/FunctionHookTJU/dsh-work-done-bell
-dsh plugin --profile web add file:/absolute/path/to/dsh-work-done-bell
+dsh plugin --profile desktop add file:/absolute/path/to/dsh-work-done-bell
 ```
 
-然后把包名加进 profile 的 bundle 列表，也就是
-`<DSH_HOME>/profiles/web/package.json`：
-
-```json
-{
-  "dsh": {
-    "profile": {
-      "bundles": ["@deepseek-ai/dsh-base", "...", "dsh-work-done-bell"]
-    }
-  }
-}
-```
-
-（安装的包只要声明了 `dsh.bundle`，`dsh plugin add` 就会自己把这份列表对上。之后
-重启 DSH，组合里其它地方都不用动。）
-
-> **用 `file:`，别用 `link:`。** 插件是靠从自己所在目录向上走进 profile 的
+> **用 `file:` 或 npm，别用 `link:`。** 插件是靠从自己所在目录向上走进 profile 的
 > `node_modules` 才解析到 `@deepseek-ai/schemastery` 的。`link:` 安装会把真实
 > 路径留在 profile 之外，于是 import 在加载时直接失败。
 
 ## 卸载
 
 ```sh
-dsh plugin --profile web remove dsh-work-done-bell
+dsh plugin --profile desktop remove dsh-work-done-bell
 ```
 
 把它从 `dsh.profile.bundles` 里去掉（`dsh plugin remove` 也会顺带对上这份列表），
 然后重启。插件没了之后，profile 的 `cordis.patch.yml` 里留下的 `work-done-bell`
 那一行就只是躺着不起作用，可以手动删掉。
 
-## 右下角那个开关与音量
+## 右下角那个开关与声音
 
 右下角常驻可见：*完成提示已开 / 完成提示已关*。它通过 `configEditor` 写这一行自己
 `Config` 的 `enabled` 字段，两半都读它 —— 宿主那一半停掉声音，浏览器那一半停掉
 toast。值落在当前 profile 的 `cordis.patch.yml`，所以重启后依然有效。
 
-在 `dsh-work-done-bell` 的 **Plugins** 页面 **Settings** 标签下，可以用
-**完成提示音音量** 滑块和 **试听** 按钮调整提示音。滑块把 `volume`（0-100，默认
-100）经 `configEditor` 写入同一份 `Config`；改动立即生效，并在重启后保留。`试听`
-按当前滑块值播放，不影响会话状态。出错轮次仍使用系统 `Hand` 声音。
-
-`Config.enabled` 和 `Config.volume` 声明为 `volatile()`，需要
-`@deepseek-ai/schemastery` 3.18.4；在更老的解析器上开关照样能存、照样生效，只是
-要多付一次整行重挂的代价。
+在 `dsh-work-done-bell` 的 **Plugins** 页面 **Settings** 标签下，
+**完成提示音** 输入框设置铃声，**试听** 按钮试听。留空保存即使用 Windows 系统
+`Asterisk` 音效；填入本地 `.mp3` 或 `.wav` 文件的绝对路径并保存即可使用自定义铃声
+（**用系统默认** 会清空它）。**完成提示音音量** 滑块写入 `volume`（0-100，默认
+100），只对自定义铃声生效；两个值都经 `configEditor` 持久化。`试听` 按当前值播放，
+不影响会话状态。`Config.enabled`、`Config.volume` 和 `Config.soundPath` 声明为
+`volatile()`，需要 `@deepseek-ai/schemastery` 3.18.4；在更老的解析器上这些字段照样
+能存、照样生效，只是要多付一次整行重挂的代价。
 
 ## 自省（Introspection）
 
@@ -113,10 +109,12 @@ curl "http://127.0.0.1:3080/dsh-work-done-bell/state?verbose=1"
   `jobs.events.subscribe()` 取代了 `jobs.onJobsChanged()`，并用
   `shell.execute()` 取代了 `shell.run()`。这一版用的就是这些接口；在更老的 DSH
   上它会被 `engines.dsh` 拒绝，而不是运行到一半才失败。
-- **声音仅限 Windows**：正常完成时通过组合出来的 `shell` 服务，使用
-  `mciSendString` 与 `mpegvideo` 设备播放，因此每次响铃都能带上自己的音量；出错的
-  轮次仍然使用 `[System.Media.SystemSounds]::Hand`。在其他平台上插件能加载、能弹
-  toast，但不出声。移植的办法就是把 `play()` 里的命令换成 `afplay` / `paplay`。
+- **声音仅限 Windows**：默认完成提示音播放
+  `[System.Media.SystemSounds]::Asterisk`，出错轮次播放
+  `[System.Media.SystemSounds]::Hand`，二者都通过组合出来的 `shell` 服务执行。
+  自定义 `.mp3` 和 `.wav` 铃声用 `mciSendString` 经 `mpegvideo` 设备播放，
+  因此每次响铃都能带上自己的音量。在其他平台上插件能加载、能弹 toast，但不出声。
+  移植的办法就是把 `play()` 里的命令换成 `afplay` / `paplay`。
 - **响铃命令带着一份解析过的 sandbox policy。** 有约束的 shell 服务会拒绝一份没带
   policy 的命令，而部署默认的那个模式可能宿主根本执行不了 —— 在构建这个插件的机器
   上，`workspace-write` 就是跑不起来的：Windows ACL 运行器要求临时根目录位于工作区
@@ -151,7 +149,7 @@ npm run test:profile               # 按*已安装*的形态从 profile 里加�
 ```
 
 `integration.test.mjs` 是最要紧的一套：它用一个真实的 `@deepseek-ai/cordis` 应用加桩
-服务启动，断言 `apply` 跑起来了、`ctx.inject` 触发了、两个 HTTP 路由都注册了。这个
+服务启动，断言 `apply` 跑起来了、`ctx.inject` 触发了、五个 HTTP 路由都注册了。这个
 插件的早期版本在 apply 时读一次 `ctx.get('webServer')`，又不加保护地调用
 一个生命周期钩子；它看起来一切正常，生产里却什么都没注册 —— 因为宿主组合的一行
 是在*启动过程中*挂载的，那时候它的服务还不存在。
@@ -179,7 +177,7 @@ foreach ($p in 'cordis','cordis-plugin-timer','schemastery','cosmokit') {
 
 ```
 lib/index.js      宿主一半 —— 静默状态机、声音、HTTP 路由
-client/client.js  浏览器一半 —— shell.overlay 的 toast 栈与开关
+client/client.js  浏览器一半 —— shell.overlay 的 toast 栈、开关与设置
 cordis.patch.yml  这个包贡献的那一行组合
 test/             决策表、真实 cordis 集成、客户端与 README 契约
 ```

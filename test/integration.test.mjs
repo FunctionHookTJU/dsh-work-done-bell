@@ -15,11 +15,13 @@
  */
 
 import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import TimerService from '@deepseek-ai/cordis-plugin-timer'
 import * as bell from '../lib/index.js'
 
 const SESSION = 'session-real-1111-2222-3333-444444444444'
+const CUSTOM_MP3 = fileURLToPath(new URL('../assets/complete.mp3', import.meta.url))
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 let passed = 0
@@ -35,7 +37,7 @@ async function boot() {
   const sounds = []
   const configEdits = []
   const treeRoots = new Map()
-  let configValue = { enabled: true, volume: 100 }
+  let configValue = { enabled: true, volume: 100, soundPath: '' }
 
   const specs = []
   const policyRequests = []
@@ -63,7 +65,8 @@ async function boot() {
   // `configValue` the stub config editor commits into.
   const configRef = { get: () => configValue.enabled }
   const volumeRef = { get: () => configValue.volume }
-  const config = { enabled: configRef, volume: volumeRef }
+  const soundPathRef = { get: () => configValue.soundPath }
+  const config = { enabled: configRef, volume: volumeRef, soundPath: soundPathRef }
   const configEditor = {
     edit: async (_entry, change) => {
       const next = change({ ...configValue })
@@ -142,14 +145,14 @@ async function boot() {
   // `ctx.inject` callbacks settle on the service-ready microtask, one turn
   // after the plugin promise resolves.
   await sleep(50)
-  assert.equal(routes.size, 4, 'the plugin must activate and register its routes')
+  assert.equal(routes.size, 5, 'the plugin must activate and register its routes')
   return { app, world, config }
 }
 
 const soundName = (command) => {
   const match = /SystemSounds\]::(\w+)\.Play/.exec(command)
   if (match !== null) return match[1]
-  if (command.includes('mciSendString') && command.includes('WDB_SOUND_FILE')) return 'complete'
+  if (command.includes('mciSendString') && command.includes('WDB_SOUND_FILE')) return 'custom'
   return command
 }
 
@@ -179,10 +182,11 @@ console.log('dsh-work-done-bell integration (real cordis)')
 
 await check('the plugin activates and all HTTP routes register', async () => {
   const { world } = await boot()
-  assert.equal(world.routes.size, 4, 'expected state, enabled, volume and preview routes')
+  assert.equal(world.routes.size, 5, 'expected state, enabled, volume, sound and preview routes')
   assert.ok(world.routes.has('/dsh-work-done-bell/state'))
   assert.ok(world.routes.has('/dsh-work-done-bell/enabled'))
   assert.ok(world.routes.has('/dsh-work-done-bell/volume'))
+  assert.ok(world.routes.has('/dsh-work-done-bell/sound'))
   assert.ok(world.routes.has('/dsh-work-done-bell/preview'))
   assert.deepEqual(bell.inject, ['std:timer'], '0.4.0-alpha.2 moved the timer service key to std:timer')
 })
@@ -193,11 +197,14 @@ await check('the exported Config exposes a live enabled reference', async () => 
   assert.equal(resolved.enabled.get(), true)
   assert.equal(typeof resolved.volume.get, 'function')
   assert.equal(resolved.volume.get(), 100)
+  assert.equal(typeof resolved.soundPath.get, 'function')
+  assert.equal(resolved.soundPath.get(), '', 'the default cue is the system sound')
   assert.equal(bell.Config({ enabled: false }).enabled.get(), false)
   assert.equal(bell.Config({ volume: 40 }).volume.get(), 40)
+  assert.equal(bell.Config({ soundPath: CUSTOM_MP3 }).soundPath.get(), CUSTOM_MP3)
 })
 
-await check('a completed turn rings through the real timer mixin', async () => {
+await check('a completed turn rings the system Asterisk cue through the real timer mixin', async () => {
   const { app, world } = await boot()
   const agent = { id: SESSION, session: { id: SESSION, header: { id: SESSION } } }
   world.agents = [agent]
@@ -208,8 +215,8 @@ await check('a completed turn rings through the real timer mixin', async () => {
   assert.equal(world.sounds.length, 0, 'must not ring before the settle delay elapses')
   await sleep(400)
   assert.equal(world.sounds.length, 1)
-  assert.equal(soundName(world.sounds[0]), 'complete')
-  assert.equal(world.specs[0].env.WDB_VOLUME, '1000', 'the default volume is full scale')
+  assert.equal(soundName(world.sounds[0]), 'Asterisk')
+  assert.equal(world.specs[0].env, undefined, 'the system cue carries no MCI environment')
 })
 
 await check('an error turn rings Hand, a user stop stays silent', async () => {
@@ -271,6 +278,7 @@ await check('the state route reports the completion, and the switch persists', a
   assert.equal(reading.json.rev, 1)
   assert.equal(reading.json.enabled, true, 'the route must report the Config value')
   assert.equal(reading.json.volume, 100, 'the route must report the Config volume')
+  assert.equal(reading.json.soundPath, '', 'the route must report the configured sound path')
   assert.equal(reading.json.events.length, 1)
   assert.equal(reading.json.events[0].sessionId, SESSION)
   assert.equal(reading.json.events[0].workspaceTitle, 'dsh-work-done-bell')
@@ -289,13 +297,17 @@ await check('the state route reports the completion, and the switch persists', a
     body: JSON.stringify({ on: false }),
   })
   assert.equal(writing.json.enabled, false)
-  assert.deepEqual(world.configEdits, [{ enabled: false, volume: 100 }], 'the switch must persist through the config editor')
+  assert.deepEqual(
+    world.configEdits,
+    [{ enabled: false, volume: 100, soundPath: '' }],
+    'the switch must persist through the config editor',
+  )
 
   const after = await callRoute(stateHandler, { method: 'GET', url: '/dsh-work-done-bell/state' })
   assert.equal(after.json.enabled, false, 'the browser half must see the committed value')
 })
 
-await check('the volume route persists a value and preview plays at that volume', async () => {
+await check('the volume route persists a value and preview plays the system cue', async () => {
   const { world } = await boot()
   const volumeHandler = world.routes.get('/dsh-work-done-bell/volume')
   const previewHandler = world.routes.get('/dsh-work-done-bell/preview')
@@ -314,7 +326,7 @@ await check('the volume route persists a value and preview plays at that volume'
   })
   assert.equal(writing.status, 200)
   assert.equal(writing.json.volume, 42)
-  assert.deepEqual(world.configEdits, [{ enabled: true, volume: 42 }])
+  assert.deepEqual(world.configEdits, [{ enabled: true, volume: 42, soundPath: '' }])
 
   const state = await callRoute(world.routes.get('/dsh-work-done-bell/state'), { method: 'GET', url: '/dsh-work-done-bell/state' })
   assert.equal(state.json.volume, 42)
@@ -326,10 +338,80 @@ await check('the volume route persists a value and preview plays at that volume'
   })
   assert.equal(preview.status, 200)
   assert.equal(preview.json.ok, true)
+  assert.equal(preview.json.soundPath, '')
   assert.equal(world.specs.length, 1)
-  assert.equal(world.specs[0].env.WDB_VOLUME, '200')
-  assert.equal(soundName(world.specs[0].command), 'complete')
+  assert.equal(world.specs[0].env, undefined)
+  assert.equal(soundName(world.specs[0].command), 'Asterisk')
   const afterPreview = await callRoute(world.routes.get('/dsh-work-done-bell/state'), { method: 'GET', url: '/dsh-work-done-bell/state' })
+  assert.equal(afterPreview.json.soundCount, 0, 'preview must not count as a session chime')
+})
+
+await check('the sound route validates, persists a custom cue, and previews it at its volume', async () => {
+  const { world } = await boot()
+  const soundHandler = world.routes.get('/dsh-work-done-bell/sound')
+  const previewHandler = world.routes.get('/dsh-work-done-bell/preview')
+
+  const invalidType = await callRoute(soundHandler, {
+    method: 'POST',
+    url: '/dsh-work-done-bell/sound',
+    body: JSON.stringify({ soundPath: 7 }),
+  })
+  assert.equal(invalidType.status, 400)
+
+  const invalidPath = await callRoute(soundHandler, {
+    method: 'POST',
+    url: '/dsh-work-done-bell/sound',
+    body: JSON.stringify({ soundPath: 'relative\\complete.mp3' }),
+  })
+  assert.equal(invalidPath.status, 400)
+
+  const missingFile = await callRoute(soundHandler, {
+    method: 'POST',
+    url: '/dsh-work-done-bell/sound',
+    body: JSON.stringify({ soundPath: 'G:\\no-such-dir\\missing.mp3' }),
+  })
+  assert.equal(missingFile.status, 400)
+
+  const writing = await callRoute(soundHandler, {
+    method: 'POST',
+    url: '/dsh-work-done-bell/sound',
+    body: JSON.stringify({ soundPath: CUSTOM_MP3 }),
+  })
+  assert.equal(writing.status, 200)
+  assert.equal(writing.json.soundPath, CUSTOM_MP3)
+  assert.equal(writing.json.persisted, true)
+  assert.deepEqual(world.configEdits, [{ enabled: true, volume: 100, soundPath: CUSTOM_MP3 }])
+
+  const state = await callRoute(world.routes.get('/dsh-work-done-bell/state'), { method: 'GET', url: '/dsh-work-done-bell/state' })
+  assert.equal(state.json.soundPath, CUSTOM_MP3)
+
+  const customPreview = await callRoute(previewHandler, {
+    method: 'POST',
+    url: '/dsh-work-done-bell/preview',
+    body: JSON.stringify({ volume: 30, soundPath: CUSTOM_MP3 }),
+  })
+  assert.equal(customPreview.status, 200)
+  assert.equal(customPreview.json.ok, true)
+  assert.equal(world.specs.length, 1)
+  assert.equal(world.specs[0].env.WDB_SOUND_FILE, CUSTOM_MP3)
+  assert.equal(world.specs[0].env.WDB_VOLUME, '300')
+  assert.equal(soundName(world.specs[0].command), 'custom')
+
+  // Previewing the system cue explicitly ignores the custom file and volume.
+  const systemPreview = await callRoute(previewHandler, {
+    method: 'POST',
+    url: '/dsh-work-done-bell/preview',
+    body: JSON.stringify({ volume: 30, soundPath: '' }),
+  })
+  assert.equal(systemPreview.status, 200)
+  assert.equal(world.specs.length, 2)
+  assert.equal(world.specs[1].env, undefined)
+  assert.equal(soundName(world.specs[1].command), 'Asterisk')
+
+  const afterPreview = await callRoute(world.routes.get('/dsh-work-done-bell/state'), {
+    method: 'GET',
+    url: '/dsh-work-done-bell/state',
+  })
   assert.equal(afterPreview.json.soundCount, 0, 'preview must not count as a session chime')
 })
 
@@ -350,7 +432,7 @@ await check('a session with a live background job is deferred, then rings on set
   world.jobListener({ type: 'settled' })
   await sleep(100)
   assert.equal(world.sounds.length, 1, 'the bell rings once the job has settled')
-  assert.equal(soundName(world.sounds[0]), 'complete')
+  assert.equal(soundName(world.sounds[0]), 'Asterisk')
 })
 
 await check('a running subagent defers the parent until the child is idle', async () => {
@@ -373,7 +455,7 @@ await check('a running subagent defers the parent until the child is idle', asyn
   app.emit('agent/status', { agent: child, status: 'idle' })
   await sleep(200)
   assert.equal(world.sounds.length, 1, 'the parent rings once its tree is quiescent')
-  assert.equal(soundName(world.sounds[0]), 'complete')
+  assert.equal(soundName(world.sounds[0]), 'Asterisk')
 })
 
 console.log('\n' + passed + ' checks passed')

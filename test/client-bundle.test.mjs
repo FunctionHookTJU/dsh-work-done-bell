@@ -68,6 +68,20 @@ const textOf = (node) => {
   return textOf(node.children)
 }
 
+/** Find a node by its className in a fake element tree. */
+const findByClass = (node, className) => {
+  if (node === null || node === undefined || typeof node !== 'object') return undefined
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findByClass(child, className)
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+  if (node.props && node.props.className === className) return node
+  return findByClass(node.children, className)
+}
+
 console.log('dsh-work-done-bell client bundle')
 
 // Evaluate the bundle with only `window` in scope, exactly as the loader does.
@@ -218,6 +232,42 @@ check('the settings entry renders the volume control only for this bundle', () =
   const controlTree = typeof tree.type === 'function' ? tree.type(tree.props) : tree
   const text = textOf(controlTree)
   assert.ok(text.includes('完成提示音音量'), 'the volume control must render its title, got: ' + text)
+  assert.ok(text.includes('系统默认音效'), 'the default badge must name the system cue, got: ' + text)
+  assert.ok(text.includes('.mp3 / .wav'), 'the custom path field must explain accepted files, got: ' + text)
   assert.ok(text.includes('试听'), 'the volume control must offer a preview button, got: ' + text)
   assert.ok(text.includes('100%'), 'the slider must show its current value, got: ' + text)
+})
+
+check('the settings control shows a custom cue and enables its volume when a path is set', () => {
+  const captured = []
+  const ctx = {
+    effect: () => () => {},
+    slots: {
+      inject: (_key, callback) => callback(),
+      register: (options, component) => {
+        captured.push({ options, component })
+        return () => {}
+      },
+    },
+  }
+  exports_.apply(ctx)
+  const entry = captured.find((item) => item.options.name === 'plugins.bundle.settings')
+  try {
+    // useState order in VolumeControl: volume, soundPath, ready, status,
+    // message, previewing, savingPath.
+    stateOverrides.push(35, 'G:\\Music\\done.mp3', true, '', '', false, false)
+    const tree = entry.component({ subject: { kind: 'bundle', pkg: { name: 'dsh-work-done-bell' } } })
+    const controlTree = typeof tree.type === 'function' ? tree.type(tree.props) : tree
+    const text = textOf(controlTree)
+    assert.ok(text.includes('自定义铃声'), 'a configured path must show the custom badge, got: ' + text)
+    const pathInput = findByClass(controlTree, 'dsh-wdb-sound-path')
+    assert.ok(pathInput, 'the custom path field must render')
+    assert.equal(pathInput.props.value, 'G:\\Music\\done.mp3', 'the configured path must populate the field')
+    const slider = findByClass(controlTree, 'dsh-wdb-volume')
+    assert.equal(slider.props.disabled, false, 'the volume slider must be enabled for a custom cue')
+    assert.ok(text.includes('35%'), 'the control must show the custom volume, got: ' + text)
+    assert.ok(text.includes('仅对自定义铃声生效'), 'the hint must explain the volume applies to custom cues, got: ' + text)
+  } finally {
+    stateOverrides.length = 0
+  }
 })

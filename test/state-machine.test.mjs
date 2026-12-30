@@ -15,11 +15,13 @@
  */
 
 import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
 import * as plugin from '../lib/index.js'
 
 const SESSION = 'session-aaaaaaaa-1111-2222-3333-444444444444'
 const SETTLE_MS = 60
 const QUIET_MS = 90000
+const CUSTOM_MP3 = fileURLToPath(new URL('../assets/complete.mp3', import.meta.url))
 
 /** A Cordis-context stand-in with a manual clock and a scriptable world. */
 function makeWorld() {
@@ -46,7 +48,7 @@ function makeWorld() {
     /** The filter the plugin subscribed with. */
     jobFilter: null,
     /** The Config reference the Loader would commit a volatile edit into. */
-    configValue: { enabled: true, volume: 100 },
+    configValue: { enabled: true, volume: 100, soundPath: '' },
     /** Every config the switch asked the profile editor to persist. */
     configEdits: [],
     treeRoots,
@@ -62,6 +64,9 @@ function makeWorld() {
     },
     volume: {
       get: () => world.configValue.volume,
+    },
+    soundPath: {
+      get: () => world.configValue.soundPath,
     },
   }
   const configEditor = {
@@ -187,7 +192,7 @@ const goIdle = (emit) => emit('agent/status', { agent, status: 'idle' })
 const soundName = (command) => {
   const match = /SystemSounds\]::(\w+)\.Play/.exec(command)
   if (match !== null) return match[1]
-  if (command.includes('mciSendString') && command.includes('WDB_SOUND_FILE')) return 'complete'
+  if (command.includes('mciSendString') && command.includes('WDB_SOUND_FILE')) return 'custom'
   return command
 }
 
@@ -210,14 +215,15 @@ function boot() {
 
 console.log('dsh-work-done-bell state machine')
 
-await check('a completed turn with nothing pending plays the bundled cue once', () => {
+await check('a completed turn with nothing pending plays the system Asterisk cue once', () => {
   const { world, advance, emit } = boot()
   endTurn(emit, 'completed')
   goIdle(emit)
   assert.equal(world.sounds.length, 0, 'must wait for the settle delay')
   advance(SETTLE_MS)
   assert.equal(world.sounds.length, 1)
-  assert.equal(soundName(world.sounds[0]), 'complete')
+  assert.equal(soundName(world.sounds[0]), 'Asterisk')
+  assert.equal(world.specs[0].env, undefined, 'the system cue carries no MCI environment')
 })
 
 await check('an errored turn rings Hand instead', () => {
@@ -266,7 +272,7 @@ await check('blocked and max-tokens ring the normal sound', () => {
     goIdle(emit)
     advance(SETTLE_MS)
     assert.equal(world.sounds.length, 1, reason + ' should ring')
-    assert.equal(soundName(world.sounds[0]), 'complete')
+    assert.equal(soundName(world.sounds[0]), 'Asterisk')
   }
 })
 
@@ -284,7 +290,7 @@ await check('a running background job defers the bell until the job settles', ()
   world.jobListener({ type: 'settled' })
   advance(0)
   assert.equal(world.sounds.length, 1)
-  assert.equal(soundName(world.sounds[0]), 'complete')
+  assert.equal(soundName(world.sounds[0]), 'Asterisk')
 })
 
 await check('an unowned job does not hold back any session', () => {
@@ -391,12 +397,17 @@ await check('the HTTP route reports completions and persists the switch', async 
   }
   await enabledHandler(req, writeRes)
   assert.equal(JSON.parse(writeRes.body).enabled, false)
-  assert.deepEqual(world.configEdits, [{ enabled: false, volume: 100 }], 'the switch must persist through the config editor')
+  assert.deepEqual(
+    world.configEdits,
+    [{ enabled: false, volume: 100, soundPath: '' }],
+    'the switch must persist through the config editor',
+  )
   assert.equal(world.configValue.enabled, false, 'the live Config reference must carry the new value')
 })
 
 await check('the volume route validates, persists, and changes the playback volume', async () => {
   const { world, advance, emit } = boot()
+  world.configValue = { ...world.configValue, soundPath: CUSTOM_MP3 }
   const volumeHandler = world.routes.get('/dsh-work-done-bell/volume')
   assert.equal(typeof volumeHandler, 'function')
 
@@ -437,7 +448,81 @@ await check('the volume route validates, persists, and changes the playback volu
   assert.equal(world.specs.length, 1)
   assert.equal(world.specs[0].env.WDB_VOLUME, '350', 'the slider value maps to MCI 0-1000')
   assert.ok(world.specs[0].env.WDB_SOUND_FILE.endsWith('complete.mp3'))
-  assert.equal(soundName(world.specs[0].command), 'complete')
+  assert.equal(soundName(world.specs[0].command), 'custom')
+})
+
+await check('the sound route validates, persists, and switches between system and custom cues', async () => {
+  const { world, advance, emit } = boot()
+  const soundHandler = world.routes.get('/dsh-work-done-bell/sound')
+  assert.equal(typeof soundHandler, 'function')
+
+  const post = async (payload) => {
+    const res = { status: 0, body: '' }
+    res.writeHead = (status) => {
+      res.status = status
+    }
+    res.end = (body) => {
+      res.body = body
+    }
+    const req = {
+      method: 'POST',
+      url: '/dsh-work-done-bell/sound',
+      on(name, fn) {
+        if (name === 'data') fn(Buffer.from(JSON.stringify(payload)))
+        if (name === 'end') fn()
+        return req
+      },
+      destroy() {},
+    }
+    await soundHandler(req, res)
+    return { status: res.status, json: JSON.parse(res.body) }
+  }
+
+  assert.equal((await post({ soundPath: 42 })).status, 400, 'a non-string must be refused')
+  assert.equal((await post({ soundPath: 'relative/complete.mp3' })).status, 400, 'a relative path must be refused')
+  assert.equal((await post({ soundPath: 'G:\\no-such-dir\\missing.mp3' })).status, 400, 'a missing file must be refused')
+  assert.equal((await post({ soundPath: 'G:\\music\\note.txt' })).status, 400, 'only mp3 and wav are accepted')
+  assert.equal((await post({ soundPath: CUSTOM_MP3.replace('complete.mp3', 'comp"lete.mp3') })).status, 400)
+
+  const cleared = await post({ soundPath: '   ' })
+  assert.equal(cleared.status, 200)
+  assert.equal(cleared.json.soundPath, '', 'whitespace clears back to the system sound')
+  assert.equal(world.configValue.soundPath, '')
+
+  const saved = await post({ soundPath: CUSTOM_MP3 })
+  assert.equal(saved.status, 200)
+  assert.equal(saved.json.soundPath, CUSTOM_MP3)
+  assert.equal(saved.json.persisted, true)
+  assert.equal(world.configValue.soundPath, CUSTOM_MP3)
+  assert.ok(world.configEdits.some((edit) => edit.soundPath === CUSTOM_MP3), 'the path must persist through the config editor')
+
+  endTurn(emit, 'completed')
+  goIdle(emit)
+  advance(SETTLE_MS)
+  assert.equal(world.specs.length, 1)
+  assert.equal(soundName(world.specs[0].command), 'custom')
+  assert.equal(world.specs[0].env.WDB_SOUND_FILE, CUSTOM_MP3)
+  assert.equal(world.specs[0].env.WDB_VOLUME, '1000')
+
+  // Switching back to the system cue leaves the preview/volume settings intact.
+  world.configValue = { ...world.configValue, soundPath: '' }
+  const { world: w2, advance: advance2, emit: emit2 } = boot()
+  endTurn(emit2, 'completed')
+  goIdle(emit2)
+  advance2(SETTLE_MS)
+  assert.equal(soundName(w2.sounds[0]), 'Asterisk')
+  assert.equal(w2.specs[0].env, undefined)
+})
+
+await check('a missing custom file falls back to the system cue instead of going silent', () => {
+  const { world, advance, emit } = boot()
+  world.configValue = { ...world.configValue, soundPath: 'G:\\no-such-dir\\missing.mp3' }
+  endTurn(emit, 'completed')
+  goIdle(emit)
+  advance(SETTLE_MS)
+  assert.equal(world.sounds.length, 1)
+  assert.equal(soundName(world.sounds[0]), 'Asterisk')
+  assert.equal(world.specs[0].env, undefined)
 })
 
 console.log('\n' + passed + ' checks passed')

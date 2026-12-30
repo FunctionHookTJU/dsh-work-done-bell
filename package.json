@@ -1,7 +1,7 @@
 {
   "name": "dsh-work-done-bell",
-  "version": "0.3.0",
-  "description": "Plays a bundled completion chime (and shows a bottom-right toast) when a DeepSeek Harness session has actually finished all of its work — idle plus no live background job and no running subagent.",
+  "version": "0.4.0",
+  "description": "Plays a completion chime (Windows system Asterisk by default, or a custom MP3/WAV) and shows a bottom-right toast with workspace and session names when a DeepSeek Harness session has truly finished all of its work — idle plus no live background job and no running subagent.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -40,7 +40,8 @@
     "deepseek",
     "harness",
     "notification",
-    "sound"
+    "sound",
+    "windows"
   ],
   "license": "MIT",
   "author": "FunctionHookTJU",
