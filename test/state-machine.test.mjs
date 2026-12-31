@@ -48,7 +48,13 @@ function makeWorld() {
     /** The filter the plugin subscribed with. */
     jobFilter: null,
     /** The Config reference the Loader would commit a volatile edit into. */
-    configValue: { enabled: true, volume: 100, soundPath: '', windowsNotification: true },
+    configValue: {
+      enabled: true,
+      volume: 100,
+      soundPath: '',
+      windowsNotification: true,
+      muteWhenForeground: false,
+    },
     /** Every config the switch asked the profile editor to persist. */
     configEdits: [],
     treeRoots,
@@ -70,6 +76,9 @@ function makeWorld() {
     },
     windowsNotification: {
       get: () => world.configValue.windowsNotification,
+    },
+    muteWhenForeground: {
+      get: () => world.configValue.muteWhenForeground,
     },
   }
   const configEditor = {
@@ -197,6 +206,42 @@ const soundName = (command) => {
   if (match !== null) return match[1]
   if (command.includes('mciSendString') && command.includes('WDB_SOUND_FILE')) return 'custom'
   return command
+}
+
+/** Synchronously read the plain-GET state route. */
+function readState(world, query = '') {
+  const res = { status: 0, body: '' }
+  res.writeHead = (status) => {
+    res.status = status
+  }
+  res.end = (body) => {
+    res.body = body
+  }
+  world.routes.get('/dsh-work-done-bell/state')({ method: 'GET', url: '/dsh-work-done-bell/state' + query }, res)
+  return JSON.parse(res.body)
+}
+
+/** POST a JSON body to one route handler and parse its response. */
+async function postTo(handler, path, payload) {
+  const res = { status: 0, body: '' }
+  res.writeHead = (status) => {
+    res.status = status
+  }
+  res.end = (body) => {
+    res.body = body
+  }
+  const req = {
+    method: 'POST',
+    url: path,
+    on(name, fn) {
+      if (name === 'data') fn(Buffer.from(JSON.stringify(payload)))
+      if (name === 'end') fn()
+      return req
+    },
+    destroy() {},
+  }
+  await handler(req, res)
+  return { status: res.status, json: JSON.parse(res.body) }
 }
 
 let passed = 0
@@ -376,6 +421,8 @@ await check('the HTTP route reports completions and persists the switch', async 
   assert.equal(payload.soundCount, 1)
   assert.equal(payload.volume, 100)
   assert.equal(payload.windowsNotification, true)
+  assert.equal(payload.muteWhenForeground, false)
+  assert.equal(payload.foreground, false)
   assert.equal(payload.events.length, 1)
   assert.equal(payload.events[0].sessionId, SESSION)
   assert.equal(payload.events[0].kind, 'ok')
@@ -403,7 +450,13 @@ await check('the HTTP route reports completions and persists the switch', async 
   assert.equal(JSON.parse(writeRes.body).enabled, false)
   assert.deepEqual(
     world.configEdits,
-    [{ enabled: false, volume: 100, soundPath: '', windowsNotification: true }],
+    [{
+      enabled: false,
+      volume: 100,
+      soundPath: '',
+      windowsNotification: true,
+      muteWhenForeground: false,
+    }],
     'the switch must persist through the config editor',
   )
   assert.equal(world.configValue.enabled, false, 'the live Config reference must carry the new value')
@@ -575,6 +628,87 @@ await check('the Windows notification route validates and persists the toggle', 
   }
   world.routes.get('/dsh-work-done-bell/state')({ method: 'GET', url: '/dsh-work-done-bell/state' }, stateRes)
   assert.equal(JSON.parse(stateRes.body).windowsNotification, false)
+})
+
+await check('the foreground-mute route validates and persists the toggle', async () => {
+  const { world } = boot()
+  const handler = world.routes.get('/dsh-work-done-bell/mute-when-foreground')
+  assert.equal(typeof handler, 'function')
+
+  assert.equal((await postTo(handler, '/dsh-work-done-bell/mute-when-foreground', { on: 'yes' })).status, 400)
+  assert.equal((await postTo(handler, '/dsh-work-done-bell/mute-when-foreground', {})).status, 400)
+
+  const saved = await postTo(handler, '/dsh-work-done-bell/mute-when-foreground', { on: true })
+  assert.equal(saved.status, 200)
+  assert.equal(saved.json.muteWhenForeground, true)
+  assert.equal(saved.json.persisted, true)
+  assert.equal(world.configValue.muteWhenForeground, true)
+  assert.equal(world.configEdits.at(-1).muteWhenForeground, true)
+  assert.equal(readState(world).muteWhenForeground, true)
+})
+
+await check('a focused DSH page still hears the chime by default', () => {
+  const { world, advance, emit } = boot()
+  const presence = readState(world, '?client=tab-default&foreground=1&seq=1')
+  assert.equal(presence.muteWhenForeground, false, 'foreground muting must default off')
+  assert.equal(presence.foreground, true, 'the route must see the focused page')
+
+  endTurn(emit, 'completed')
+  goIdle(emit)
+  advance(SETTLE_MS)
+  assert.equal(world.sounds.length, 1, 'default playback must not depend on page focus')
+  assert.equal(readState(world).soundCount, 1)
+  assert.equal(readState(world).suppressedCount, 0)
+})
+
+await check('foreground muting skips only the chime; blur and stale focus reports are respected', () => {
+  const { world, advance, emit } = boot()
+  world.configValue = { ...world.configValue, muteWhenForeground: true }
+
+  assert.equal(readState(world, '?client=tab-a&foreground=1&seq=10').foreground, true)
+  endTurn(emit, 'completed')
+  goIdle(emit)
+  advance(SETTLE_MS)
+  assert.equal(world.sounds.length, 0, 'a focused page must mute the chime')
+  const afterMuted = readState(world, '?since=0')
+  assert.equal(afterMuted.events.length, 1, 'the completion event must still be delivered')
+  assert.equal(afterMuted.events[0].kind, 'ok')
+  assert.equal(afterMuted.soundCount, 0)
+  assert.equal(afterMuted.suppressedCount, 1)
+
+  // The user switches away. A delayed focus heartbeat with an older seq must
+  // not undo that newer blur report.
+  assert.equal(readState(world, '?client=tab-a&foreground=0&seq=11').foreground, false)
+  assert.equal(readState(world, '?client=tab-a&foreground=1&seq=5').foreground, false)
+
+  const { world: w2, advance: advance2, emit: emit2 } = boot()
+  w2.configValue = { ...w2.configValue, muteWhenForeground: true }
+  readState(w2, '?client=tab-b&foreground=0&seq=11')
+  assert.equal(readState(w2, '?client=tab-b&foreground=1&seq=5').foreground, false)
+  endTurn(emit2, 'completed')
+  goIdle(emit2)
+  advance2(SETTLE_MS)
+  assert.equal(w2.sounds.length, 1, 'a background page must hear the chime')
+  assert.equal(readState(w2).suppressedCount, 0)
+})
+
+await check('a foreground report expires when the page stops reporting', () => {
+  const realNow = Date.now
+  let clock = realNow()
+  const { world, advance, emit } = boot()
+  world.configValue = { ...world.configValue, muteWhenForeground: true }
+  Date.now = () => clock
+  try {
+    assert.equal(readState(world, '?client=tab-gone&foreground=1&seq=1').foreground, true)
+    clock += 5001
+    assert.equal(readState(world).foreground, false, 'a stale presence report must expire')
+    endTurn(emit, 'completed')
+    goIdle(emit)
+    advance(SETTLE_MS)
+    assert.equal(world.sounds.length, 1, 'an abandoned foreground report must not mute forever')
+  } finally {
+    Date.now = realNow
+  }
 })
 
 console.log('\n' + passed + ' checks passed')

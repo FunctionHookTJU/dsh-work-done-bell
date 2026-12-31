@@ -37,7 +37,13 @@ async function boot() {
   const sounds = []
   const configEdits = []
   const treeRoots = new Map()
-  let configValue = { enabled: true, volume: 100, soundPath: '', windowsNotification: true }
+  let configValue = {
+    enabled: true,
+    volume: 100,
+    soundPath: '',
+    windowsNotification: true,
+    muteWhenForeground: false,
+  }
 
   const specs = []
   const policyRequests = []
@@ -67,11 +73,13 @@ async function boot() {
   const volumeRef = { get: () => configValue.volume }
   const soundPathRef = { get: () => configValue.soundPath }
   const windowsNotificationRef = { get: () => configValue.windowsNotification }
+  const muteWhenForegroundRef = { get: () => configValue.muteWhenForeground }
   const config = {
     enabled: configRef,
     volume: volumeRef,
     soundPath: soundPathRef,
     windowsNotification: windowsNotificationRef,
+    muteWhenForeground: muteWhenForegroundRef,
   }
   const configEditor = {
     edit: async (_entry, change) => {
@@ -151,7 +159,7 @@ async function boot() {
   // `ctx.inject` callbacks settle on the service-ready microtask, one turn
   // after the plugin promise resolves.
   await sleep(50)
-  assert.equal(routes.size, 6, 'the plugin must activate and register its routes')
+  assert.equal(routes.size, 7, 'the plugin must activate and register its routes')
   return { app, world, config }
 }
 
@@ -188,12 +196,17 @@ console.log('dsh-work-done-bell integration (real cordis)')
 
 await check('the plugin activates and all HTTP routes register', async () => {
   const { world } = await boot()
-  assert.equal(world.routes.size, 6, 'expected state, enabled, volume, sound, windows-notification and preview routes')
+  assert.equal(
+    world.routes.size,
+    7,
+    'expected state, enabled, volume, sound, windows-notification, mute-when-foreground and preview routes',
+  )
   assert.ok(world.routes.has('/dsh-work-done-bell/state'))
   assert.ok(world.routes.has('/dsh-work-done-bell/enabled'))
   assert.ok(world.routes.has('/dsh-work-done-bell/volume'))
   assert.ok(world.routes.has('/dsh-work-done-bell/sound'))
   assert.ok(world.routes.has('/dsh-work-done-bell/windows-notification'))
+  assert.ok(world.routes.has('/dsh-work-done-bell/mute-when-foreground'))
   assert.ok(world.routes.has('/dsh-work-done-bell/preview'))
   assert.deepEqual(bell.inject, ['std:timer'], '0.4.0-alpha.2 moved the timer service key to std:timer')
 })
@@ -208,10 +221,13 @@ await check('the exported Config exposes a live enabled reference', async () => 
   assert.equal(resolved.soundPath.get(), '', 'the default cue is the system sound')
   assert.equal(typeof resolved.windowsNotification.get, 'function')
   assert.equal(resolved.windowsNotification.get(), true, 'native Windows notifications default on')
+  assert.equal(typeof resolved.muteWhenForeground.get, 'function')
+  assert.equal(resolved.muteWhenForeground.get(), false, 'foreground muting defaults off')
   assert.equal(bell.Config({ enabled: false }).enabled.get(), false)
   assert.equal(bell.Config({ volume: 40 }).volume.get(), 40)
   assert.equal(bell.Config({ soundPath: CUSTOM_MP3 }).soundPath.get(), CUSTOM_MP3)
   assert.equal(bell.Config({ windowsNotification: false }).windowsNotification.get(), false)
+  assert.equal(bell.Config({ muteWhenForeground: true }).muteWhenForeground.get(), true)
 })
 
 await check('a completed turn rings the system Asterisk cue through the real timer mixin', async () => {
@@ -290,6 +306,8 @@ await check('the state route reports the completion, and the switch persists', a
   assert.equal(reading.json.volume, 100, 'the route must report the Config volume')
   assert.equal(reading.json.soundPath, '', 'the route must report the configured sound path')
   assert.equal(reading.json.windowsNotification, true, 'the route must report the Windows notification toggle')
+  assert.equal(reading.json.muteWhenForeground, false, 'the route must report the foreground-mute toggle')
+  assert.equal(reading.json.foreground, false, 'no focused page has reported yet')
   assert.equal(reading.json.events.length, 1)
   assert.equal(reading.json.events[0].sessionId, SESSION)
   assert.equal(reading.json.events[0].workspaceTitle, 'dsh-work-done-bell')
@@ -310,7 +328,13 @@ await check('the state route reports the completion, and the switch persists', a
   assert.equal(writing.json.enabled, false)
   assert.deepEqual(
     world.configEdits,
-    [{ enabled: false, volume: 100, soundPath: '', windowsNotification: true }],
+    [{
+      enabled: false,
+      volume: 100,
+      soundPath: '',
+      windowsNotification: true,
+      muteWhenForeground: false,
+    }],
     'the switch must persist through the config editor',
   )
 
@@ -337,7 +361,13 @@ await check('the volume route persists a value and preview plays the system cue'
   })
   assert.equal(writing.status, 200)
   assert.equal(writing.json.volume, 42)
-  assert.deepEqual(world.configEdits, [{ enabled: true, volume: 42, soundPath: '', windowsNotification: true }])
+  assert.deepEqual(world.configEdits, [{
+    enabled: true,
+    volume: 42,
+    soundPath: '',
+    windowsNotification: true,
+    muteWhenForeground: false,
+  }])
 
   const state = await callRoute(world.routes.get('/dsh-work-done-bell/state'), { method: 'GET', url: '/dsh-work-done-bell/state' })
   assert.equal(state.json.volume, 42)
@@ -392,7 +422,13 @@ await check('the sound route validates, persists a custom cue, and previews it a
   assert.equal(writing.json.soundPath, CUSTOM_MP3)
   assert.equal(writing.json.persisted, true)
   assert.deepEqual(world.configEdits, [
-    { enabled: true, volume: 100, soundPath: CUSTOM_MP3, windowsNotification: true },
+    {
+      enabled: true,
+      volume: 100,
+      soundPath: CUSTOM_MP3,
+      windowsNotification: true,
+      muteWhenForeground: false,
+    },
   ])
 
   const state = await callRoute(world.routes.get('/dsh-work-done-bell/state'), { method: 'GET', url: '/dsh-work-done-bell/state' })
@@ -455,7 +491,13 @@ await check('the Windows notification route validates and persists the toggle', 
   assert.equal(writing.json.windowsNotification, false)
   assert.equal(writing.json.persisted, true)
   assert.deepEqual(world.configEdits, [
-    { enabled: true, volume: 100, soundPath: '', windowsNotification: false },
+    {
+      enabled: true,
+      volume: 100,
+      soundPath: '',
+      windowsNotification: false,
+      muteWhenForeground: false,
+    },
   ])
 
   const state = await callRoute(world.routes.get('/dsh-work-done-bell/state'), {
@@ -463,6 +505,50 @@ await check('the Windows notification route validates and persists the toggle', 
     url: '/dsh-work-done-bell/state',
   })
   assert.equal(state.json.windowsNotification, false)
+})
+
+await check('the foreground-mute route persists and a focused page silences the chime', async () => {
+  const { app, world } = await boot()
+  const agent = { id: SESSION, session: { id: SESSION, header: { id: SESSION } } }
+  world.agents = [agent]
+  const handler = world.routes.get('/dsh-work-done-bell/mute-when-foreground')
+
+  const invalid = await callRoute(handler, {
+    method: 'POST',
+    url: '/dsh-work-done-bell/mute-when-foreground',
+    body: JSON.stringify({ on: 'yes' }),
+  })
+  assert.equal(invalid.status, 400)
+
+  const writing = await callRoute(handler, {
+    method: 'POST',
+    url: '/dsh-work-done-bell/mute-when-foreground',
+    body: JSON.stringify({ on: true }),
+  })
+  assert.equal(writing.status, 200)
+  assert.equal(writing.json.muteWhenForeground, true)
+  assert.equal(writing.json.persisted, true)
+  assert.equal(world.configEdits.at(-1).muteWhenForeground, true)
+
+  const stateHandler = world.routes.get('/dsh-work-done-bell/state')
+  const presence = await callRoute(stateHandler, {
+    method: 'GET',
+    url: '/dsh-work-done-bell/state?client=tab-real&foreground=1&seq=1',
+  })
+  assert.equal(presence.json.foreground, true, 'the state poll must register a focused page')
+
+  app.emit('session/event', agent.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  app.emit('agent/status', { agent, status: 'idle' })
+  await sleep(400)
+  assert.equal(world.sounds.length, 0, 'a focused page must mute the chime when enabled')
+
+  const after = await callRoute(stateHandler, {
+    method: 'GET',
+    url: '/dsh-work-done-bell/state?since=0',
+  })
+  assert.equal(after.json.events.length, 1, 'the completion event must still reach the page')
+  assert.equal(after.json.suppressedCount, 1)
+  assert.equal(after.json.soundCount, 0)
 })
 
 await check('a session with a live background job is deferred, then rings on settlement', async () => {

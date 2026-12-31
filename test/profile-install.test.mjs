@@ -118,6 +118,7 @@ await check('apply registers all HTTP routes on a boot-time context', () => {
     '/dsh-work-done-bell/volume',
     '/dsh-work-done-bell/sound',
     '/dsh-work-done-bell/windows-notification',
+    '/dsh-work-done-bell/mute-when-foreground',
     '/dsh-work-done-bell/preview',
   ])
 })

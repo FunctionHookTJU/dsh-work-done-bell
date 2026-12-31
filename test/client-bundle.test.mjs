@@ -86,6 +86,20 @@ const findByClass = (node, className) => {
   return findByClass(node.children, className)
 }
 
+/** Find a node by its aria-label in a fake element tree. */
+const findByAriaLabel = (node, label) => {
+  if (node === null || node === undefined || typeof node !== 'object') return undefined
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findByAriaLabel(child, label)
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+  if (node.props && node.props['aria-label'] === label) return node
+  return findByAriaLabel(node.children, label)
+}
+
 console.log('dsh-work-done-bell client bundle')
 
 // Evaluate the bundle with only `window` in scope, exactly as the loader does.
@@ -309,6 +323,71 @@ check('the Windows notification toggle reports unavailable on another platform',
   } finally {
     fakeWindow.navigator = originalNavigator
   }
+})
+
+check('the settings offer optional foreground muting, off by default', () => {
+  const captured = []
+  const ctx = {
+    effect: () => () => {},
+    slots: {
+      inject: (_key, callback) => callback(),
+      register: (options, component) => {
+        captured.push({ options, component })
+        return () => {}
+      },
+    },
+  }
+  exports_.apply(ctx)
+  const entry = captured.find((item) => item.options.name === 'plugins.bundle.settings')
+  const tree = entry.component({ subject: { kind: 'bundle', pkg: { name: 'dsh-work-done-bell' } } })
+  const controlTree = typeof tree.type === 'function' ? tree.type(tree.props) : tree
+  const text = textOf(controlTree)
+  assert.ok(text.includes('DSH 在前台时不播放提示音'), 'the setting must name the foreground rule, got: ' + text)
+  assert.ok(text.includes('默认关闭，保持播放'), 'the setting must explain that playback is the default, got: ' + text)
+  const toggle = findByAriaLabel(controlTree, 'DSH 在前台时不播放提示音')
+  assert.ok(toggle, 'the foreground-mute checkbox must render')
+  assert.equal(toggle.type, 'input')
+  assert.equal(toggle.props.type, 'checkbox')
+  assert.equal(toggle.props.checked, false, 'foreground muting must default off')
+  assert.ok(text.includes('照常播放'), 'the off state must read as normal playback, got: ' + text)
+})
+
+check('the settings show the foreground-mute state when it is enabled', () => {
+  const captured = []
+  const ctx = {
+    effect: () => () => {},
+    slots: {
+      inject: (_key, callback) => callback(),
+      register: (options, component) => {
+        captured.push({ options, component })
+        return () => {}
+      },
+    },
+  }
+  exports_.apply(ctx)
+  const entry = captured.find((item) => item.options.name === 'plugins.bundle.settings')
+  try {
+    // useState order: volume, soundPath, ready, status, message, previewing,
+    // savingPath, windowsOn, windowsBusy, muteForegroundOn, muteForegroundBusy.
+    stateOverrides.push(100, '', true, '', '', false, false, true, false, true, false)
+    const tree = entry.component({ subject: { kind: 'bundle', pkg: { name: 'dsh-work-done-bell' } } })
+    const controlTree = typeof tree.type === 'function' ? tree.type(tree.props) : tree
+    const toggle = findByAriaLabel(controlTree, 'DSH 在前台时不播放提示音')
+    assert.equal(toggle.props.checked, true)
+    assert.ok(textOf(controlTree).includes('前台静音'), 'the on state must read as foreground mute')
+  } finally {
+    stateOverrides.length = 0
+  }
+})
+
+check('the state poll reports this tab, its focus state, and ordered heartbeats', () => {
+  assert.match(source, /&client=/, 'the poll must identify the reporting tab')
+  assert.match(source, /&foreground=/, 'the poll must send the current focus state')
+  assert.match(source, /&seq=/, 'heartbeats must carry a sequence number')
+  assert.match(source, /document\.hasFocus\(\)/, 'foreground must require actual window focus')
+  assert.match(source, /addEventListener\('visibilitychange', refreshPresence\)/)
+  assert.match(source, /targetWindow\.addEventListener\(name, refreshPresence\)/)
+  assert.match(source, /let tickSeq = Date\.now\(\) \* 1000/)
 })
 
 check('the settings control shows a custom cue and enables its volume when a path is set', () => {

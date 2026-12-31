@@ -30,10 +30,28 @@ window.__ModuleLoader__.load({
 		const VOLUME_URL = '/dsh-work-done-bell/volume';
 		const SOUND_URL = '/dsh-work-done-bell/sound';
 		const WINDOWS_NOTIFICATION_URL = '/dsh-work-done-bell/windows-notification';
+		const MUTE_WHEN_FOREGROUND_URL = '/dsh-work-done-bell/mute-when-foreground';
 		const PREVIEW_URL = '/dsh-work-done-bell/preview';
 		const POLL_MS = 1000;
 		const TOAST_MS = 9000;
 		const MAX_TOASTS = 4;
+
+		/** Stable per-tab id so a reload replaces the old page's presence entry. */
+		function readClientId() {
+			const fresh = 'wdb-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+			try {
+				if (typeof window === 'undefined' || window === null || window.sessionStorage === undefined) return fresh;
+				const key = 'dsh-work-done-bell-client-id';
+				const existing = window.sessionStorage.getItem(key);
+				if (typeof existing === 'string' && existing.length > 0 && existing.length <= 128) return existing;
+				window.sessionStorage.setItem(key, fresh);
+				return fresh;
+			} catch {
+				return fresh;
+			}
+		}
+
+		const CLIENT_ID = readClientId();
 
 		const CSS = [
 			'.dsh-wdb-stack{position:fixed;right:16px;bottom:16px;z-index:60;',
@@ -146,6 +164,23 @@ window.__ModuleLoader__.load({
 			}
 		}
 
+		/**
+		 * Whether this DSH page is the active, visible window: focused by the user
+		 * and not hidden/minimized. Presence is reported with every state poll and
+		 * immediately on focus/blur/visibility changes.
+		 * @returns {boolean}
+		 */
+		function isForeground() {
+			try {
+				if (typeof document === 'undefined' || document === null) return false;
+				if (document.visibilityState === 'hidden' || document.hidden === true) return false;
+				if (typeof document.hasFocus === 'function') return document.hasFocus();
+				return document.visibilityState === 'visible';
+			} catch {
+				return false;
+			}
+		}
+
 		/** @returns {boolean} whether the Web Notification API is present. */
 		function notificationAvailable() {
 			return typeof Notification !== 'undefined' && typeof Notification === 'function';
@@ -250,8 +285,24 @@ window.__ModuleLoader__.load({
 					}
 					pushFallback(fresh);
 				};
+				// Timestamp-based so a reloaded page's reports still sort after the
+				// previous page's reports for the same CLIENT_ID.
+				let tickSeq = Date.now() * 1000;
 				const tick = () => {
-					fetch(STATE_URL + '?since=' + revRef.current, { headers: { accept: 'application/json' } })
+					const seq = ++tickSeq;
+					const foreground = isForeground() ? '1' : '0';
+					fetch(
+						STATE_URL +
+							'?since=' +
+							revRef.current +
+							'&client=' +
+							encodeURIComponent(CLIENT_ID) +
+							'&foreground=' +
+							foreground +
+							'&seq=' +
+							seq,
+						{ headers: { accept: 'application/json' } },
+					)
 						.then((res) => (res.ok ? res.json() : null))
 						.then((data) => {
 							if (stopped || data === null || data === undefined) return;
@@ -271,11 +322,29 @@ window.__ModuleLoader__.load({
 						})
 						.catch(() => {});
 				};
+				const refreshPresence = () => {
+					if (!stopped) tick();
+				};
+				const targetWindow = typeof window !== 'undefined' && window !== null ? window : undefined;
+				const targetDocument = typeof document !== 'undefined' && document !== null ? document : undefined;
+				const windowEvents = ['focus', 'blur', 'pageshow'];
+				if (targetWindow !== undefined && typeof targetWindow.addEventListener === 'function') {
+					for (const name of windowEvents) targetWindow.addEventListener(name, refreshPresence);
+				}
+				if (targetDocument !== undefined && typeof targetDocument.addEventListener === 'function') {
+					targetDocument.addEventListener('visibilitychange', refreshPresence);
+				}
 				tick();
 				const timer = setInterval(tick, POLL_MS);
 				return () => {
 					stopped = true;
 					clearInterval(timer);
+					if (targetWindow !== undefined && typeof targetWindow.removeEventListener === 'function') {
+						for (const name of windowEvents) targetWindow.removeEventListener(name, refreshPresence);
+					}
+					if (targetDocument !== undefined && typeof targetDocument.removeEventListener === 'function') {
+						targetDocument.removeEventListener('visibilitychange', refreshPresence);
+					}
 				};
 			}, []);
 
@@ -374,6 +443,8 @@ window.__ModuleLoader__.load({
 			const [savingPath, setSavingPath] = React.useState(false);
 			const [windowsOn, setWindowsOn] = React.useState(true);
 			const [windowsBusy, setWindowsBusy] = React.useState(false);
+			const [muteForegroundOn, setMuteForegroundOn] = React.useState(false);
+			const [muteForegroundBusy, setMuteForegroundBusy] = React.useState(false);
 			const savedRef = React.useRef(100);
 			const savedPathRef = React.useRef('');
 			const seqRef = React.useRef(0);
@@ -392,11 +463,13 @@ window.__ModuleLoader__.load({
 								: '';
 						const currentWindows =
 							data && typeof data.windowsNotification === 'boolean' ? data.windowsNotification : true;
+						const currentMuteForeground = data && data.muteWhenForeground === true;
 						savedRef.current = current;
 						savedPathRef.current = currentPath;
 						setVolume(current);
 						setSoundPath(currentPath);
 						setWindowsOn(currentWindows);
+						setMuteForegroundOn(currentMuteForeground);
 						setReady(true);
 					})
 					.catch(() => {
@@ -531,6 +604,49 @@ window.__ModuleLoader__.load({
 					});
 			};
 
+			const toggleMuteWhenForeground = () => {
+				if (!ready || muteForegroundBusy) return;
+				const next = !muteForegroundOn;
+				setMuteForegroundOn(next);
+				setMuteForegroundBusy(true);
+				setStatus('saving');
+				setMessage('');
+				fetch(MUTE_WHEN_FOREGROUND_URL, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ on: next }),
+				})
+					.then((res) => readJson(res).then((data) => ({ ok: res.ok, data })))
+					.then((result) => {
+						if (!mountedRef.current) return;
+						if (
+							result.ok &&
+							result.data &&
+							typeof result.data.muteWhenForeground === 'boolean'
+						) {
+							setMuteForegroundOn(result.data.muteWhenForeground);
+							setStatus('saved');
+							setMessage('');
+						} else {
+							setMuteForegroundOn(!next);
+							setStatus('error');
+							setMessage(
+								result.data && typeof result.data.error === 'string' ? result.data.error : '',
+							);
+						}
+					})
+					.catch(() => {
+						if (mountedRef.current) {
+							setMuteForegroundOn(!next);
+							setStatus('error');
+							setMessage('');
+						}
+					})
+					.finally(() => {
+						if (mountedRef.current) setMuteForegroundBusy(false);
+					});
+			};
+
 			const preview = () => {
 				const value = soundPath.trim();
 				const custom = value !== '';
@@ -634,6 +750,40 @@ window.__ModuleLoader__.load({
 							onClick: useSystemSound,
 						},
 						'用系统默认',
+					),
+				),
+				React.createElement(
+					'div',
+					{ className: 'dsh-wdb-settings-subhead' },
+					React.createElement(
+						'div',
+						null,
+						React.createElement(
+							'div',
+							{ className: 'dsh-wdb-settings-title' },
+							'DSH 在前台时不播放提示音',
+						),
+						React.createElement(
+							'div',
+							{ className: 'dsh-wdb-settings-desc' },
+							'开启后，DSH 窗口位于前台且正在使用时，完成任务不再播放提示音；切到后台后仍会播放。默认关闭，保持播放。',
+						),
+					),
+					React.createElement(
+						'label',
+						{ className: 'dsh-wdb-toggle', 'data-disabled': 'false' },
+						React.createElement('input', {
+							type: 'checkbox',
+							checked: muteForegroundOn,
+							disabled: !ready || muteForegroundBusy,
+							'aria-label': 'DSH 在前台时不播放提示音',
+							onChange: toggleMuteWhenForeground,
+						}),
+						React.createElement(
+							'span',
+							null,
+							muteForegroundOn ? '前台静音' : '照常播放',
+						),
 					),
 				),
 				React.createElement(
