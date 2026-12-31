@@ -184,17 +184,18 @@ browser half needs.
 
 ## Development
 
-Four suites, all runnable with no harness running:
+Five suites, all runnable with no harness running:
 
 ```sh
-npm test                           # all four
+npm test                           # all five
 node test/state-machine.test.mjs   # the decision table, on a manual clock
 node test/integration.test.mjs     # the plugin inside a REAL cordis app
 node test/client-bundle.test.mjs   # the browser bundle's contract
+node test/icon.test.mjs            # the plugin icon's manifest + SVG contract
 node test/docs-parity.test.mjs     # the two readmes' shared skeleton
 ```
 
-A fifth is opt-in, because it needs an installed profile rather than a plain
+A sixth is opt-in, because it needs an installed profile rather than a plain
 checkout, and it skips cleanly when there is none:
 
 ```sh
@@ -237,8 +238,9 @@ section the other lacks.
 ```
 lib/index.js      host half  — quiescence state machine, sound, HTTP route
 client/client.js  client half — shell.overlay toast stack, switch and settings
+icon.svg          plugin logo — DeepSeek whale with a bell-emoji badge
 cordis.patch.yml  the composition row this package contributes
-test/             decision table, real-cordis integration, client + readme contracts
+test/             decision table, real-cordis integration, client, icon + readme contracts
 ```
 
 ## License

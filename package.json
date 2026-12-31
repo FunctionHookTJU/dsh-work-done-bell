@@ -4,16 +4,19 @@
   "description": "Plays a completion chime (Windows system Asterisk by default, or a custom MP3/WAV; optionally muted while DSH is in the foreground) and shows a completion notification (native Windows toast on Windows, in-page toast elsewhere) with workspace and session names; clicking it opens that session. Fires when a DeepSeek Harness session has truly finished all of its work — idle plus no live background job and no running subagent.",
   "type": "module",
   "main": "lib/index.js",
+  "icon": "icon.svg",
   "exports": {
     ".": "./lib/index.js",
     "./client": "./client/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
+    "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
   "files": [
     "lib",
     "client",
     "assets",
+    "icon.svg",
     "test",
     "cordis.patch.yml",
     "README.md",
@@ -21,7 +24,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node test/state-machine.test.mjs && node test/integration.test.mjs && node test/client-bundle.test.mjs && node test/docs-parity.test.mjs",
+    "test": "node test/state-machine.test.mjs && node test/integration.test.mjs && node test/client-bundle.test.mjs && node test/icon.test.mjs && node test/docs-parity.test.mjs",
     "test:profile": "node test/profile-install.test.mjs"
   },
   "engines": {

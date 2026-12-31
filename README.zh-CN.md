@@ -154,17 +154,18 @@ curl "http://127.0.0.1:3080/dsh-work-done-bell/state?verbose=1"
 
 ## 开发
 
-四套测试，都不需要 DSH 在跑：
+五套测试，都不需要 DSH 在跑：
 
 ```sh
-npm test                           # 四套全跑
+npm test                           # 五套全跑
 node test/state-machine.test.mjs   # 决策表，跑在手动时钟上
 node test/integration.test.mjs     # 插件装在一个真实的 cordis 应用里
 node test/client-bundle.test.mjs   # 浏览器 bundle 的契约
+node test/icon.test.mjs            # 插件图标的清单与 SVG 契约
 node test/docs-parity.test.mjs     # 两份 README 共用的骨架
 ```
 
-第五套是可选的：它需要 profile 里真的装过这个插件，光有检出仓库不行；没装的时候
+第六套是可选的：它需要 profile 里真的装过这个插件，光有检出仓库不行；没装的时候
 它会干净地跳过：
 
 ```sh
@@ -201,8 +202,9 @@ foreach ($p in 'cordis','cordis-plugin-timer','schemastery','cosmokit') {
 ```
 lib/index.js      宿主一半 —— 静默状态机、声音、HTTP 路由
 client/client.js  浏览器一半 —— shell.overlay 的 toast 栈、开关与设置
+icon.svg          插件 logo —— DeepSeek 鲸鱼加右下角 🔔 徽标
 cordis.patch.yml  这个包贡献的那一行组合
-test/             决策表、真实 cordis 集成、客户端与 README 契约
+test/             决策表、真实 cordis 集成、客户端、图标与 README 契约
 ```
 
 ## 许可证
